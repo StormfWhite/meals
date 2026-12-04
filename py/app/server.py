@@ -280,6 +280,10 @@ class IngredientUpdateBody(BaseModel):
 
 @app.get("/api/ingredients")
 def get_ingredients(q: Optional[str] = None):
+    try:                       # duplicates however they got in (two writers, an offline copy) are folded here
+        catalog.merge_duplicates()
+    except Exception as e:     # noqa: BLE001 - the catalog must still load
+        print(f"merging duplicate ingredients failed: {e}")
     return {"ingredients": ingredients.list_ingredients(q)}
 
 
@@ -319,7 +323,7 @@ def put_ingredient(ingredient_id: str, body: IngredientUpdateBody):
     # renamed to something already in the catalog ("makgo" -> "mango"): it IS that one
     if body.name and body.name.strip().lower() != old["name"].strip().lower():
         same = next((i for i in ingredients.list_ingredients()
-                     if i["id"] != ingredient_id and i["name"].strip().lower() == body.name.strip().lower()), None)
+                     if i["id"] != ingredient_id and catalog.same_key(i["name"]) == catalog.same_key(body.name)), None)
         if same:
             return {"ingredient": catalog.merge(ingredient_id, same["id"]), "merged": True}
     ing = ingredients.update(ingredient_id, **body.model_dump(exclude_none=True))

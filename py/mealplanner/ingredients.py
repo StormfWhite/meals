@@ -97,7 +97,7 @@ def add(name: str, category: str = "other", default_unit: str = "g",
     # one ingredient per name: a second "Yogurt" (two adds racing, the phone and the laptop)
     # would be offered twice everywhere
     # ("Carrot" and "Carrots" are one too: a trailing s doesn't make it another food)
-    key = lambda n: n.strip().lower().rstrip("s")
+    from .catalog import same_key as key             # the one rule for "that is the same ingredient"
     same = next((i for i in data["ingredients"] if key(i["name"]) == key(name)), None)
     if same is not None:
         return same
