@@ -204,7 +204,12 @@ def _sum(a: str, b: str) -> Optional[str]:
 
 def apply_lesson(row: dict, learned: dict, catalog: dict, picked: Optional[str] = None) -> None:
     """What was changed on this line last time, done again. A place picked for this photo still wins."""
-    got = learned.get(row["key"])
+    line = learned.get(row["key"]) or {}
+    read_as = learned.get(lessons.name_key(row["name"])) or {}       # the misreading, corrected anywhere
+    name = line.get("name") or read_as.get("name") or row["name"]
+    item = learned.get(lessons.name_key(name)) or {}                 # where this item goes, wherever bought
+    got = {**{k: v for k, v in read_as.items() if k in ("name", "ingredient_id", "skip")},
+           **{k: v for k, v in item.items() if k == "where"}, **line}
     if not got:
         return
     if got.get("name"):

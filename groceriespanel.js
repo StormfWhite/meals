@@ -595,12 +595,27 @@ App.groceriesPanel = {
    * Pantry unfolded, and the top of the rows brought into view. */
   _showScan() {
     if (!this._scan || !this._container || !this._container.isConnected) return;
-    if (App.plan && App.plan.toggleList) App.plan.toggleList(true);
+    if (App.plan && App.plan.toggleList) {
+      App.plan.toggleList(true);
+      const f = document.activeElement;                // opening the list puts the caret in a box: no keyboard over the rows
+      if (f && f.tagName === "INPUT" && this._container.contains(f)) f.blur();
+    }
     if (!this._stockOpen) this._toggleStock(true);
     requestAnimationFrame(() => {
       const box = this._container.querySelector(".gp-scan");
       if (box && !box.hidden) box.scrollIntoView({ block: "start", behavior: "smooth" });
     });
+  },
+
+  /* Approved, nothing left over: the list is put away and the main page shows today. (A row that couldn't be
+   * added keeps you on the rows.) */
+  _backToDay() {
+    const plan = App.plan;
+    if (!plan || !plan.toggleList) return;
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    plan.toggleList(false);
+    plan._forceMode = "day"; plan._date = _planToday(); plan._band = null;
+    plan.render(document.getElementById("body"));
   },
 
   /* Whatever was changed on these rows -- a name, an amount, a place, a tick put on or taken off -- is kept, and
@@ -615,7 +630,7 @@ App.groceriesPanel = {
       if (r.where && r.where !== r.was.where) c.where = r.where;
       if (r.chose) c.skip = !r.on;
       if (!Object.keys(c).length) continue;
-      changes.push({ ...c, key: r.key, count: r.count || 1, weighed: !!r.weighed });
+      changes.push({ ...c, key: r.key, count: r.count || 1, weighed: !!r.weighed, item: r.name.trim(), was: r.was.name });
       r.was = { name: r.name.trim(), qty: r.qty.trim(), where: r.where }; r.chose = false;
     }
     if (changes.length) await App.api("/api/scan-lessons", { method: "POST", body: { changes } }).catch(() => {});
@@ -635,6 +650,7 @@ App.groceriesPanel = {
       if (!sc.rows.length) this._scan = null;
       this._stock = res.items;
       res.new.forEach(id => App.resolveLater(id, () => this.refresh()));
+      if (!sc.rows.length) setTimeout(() => this._backToDay(), 0);
       App.toast(`${done.size} added${sc.rows.length ? ` · ${sc.rows.length} need an amount it can weigh` : ""}`);
       if (App.plan && App.plan.refreshSources) App.plan.refreshSources();
     } catch (e) {
@@ -1031,17 +1047,22 @@ App.groceriesPanel = {
         <button class="icon-btn gp-scan-x" title="Discard">${App.icon(GP_X)}</button>
         <button class="btn-primary gp-scan-go" title="Add the ticked ones" ${n ? "" : "disabled"}>${App.icon(GP_CHECK)} ${n}</button>
       </div>`;
-    const order = ["fridge", "pantry", "freezer"];
     sc.rows.forEach((r) => {
       const at = r.where || sc.where;
       const mark = r.ticked ? `<span class="gp-scan-mark" title="Already ticked off the list — it's counted">${App.icon(GP_CHECK)}</span>`
         : r.on_list ? `<span class="gp-scan-mark on-list" title="On the grocery list — adding it covers the row">${App.icon(GP_CART)}</span>` : "";
-      const el = App.el(`<div class="gp-row gp-scan-row${r.on ? "" : " off"}${r.failed ? " failed" : ""}"${r.printed ? ` title="${App.esc(r.printed)}"` : ""}>
+      const from = [r.printed, r.price != null ? `$${r.price.toFixed(2)}` : ""].filter(Boolean).join(" · ");
+      const el = App.el(`<div class="gp-row gp-scan-row${r.on ? "" : " off"}${r.failed ? " failed" : ""}">
         <label class="check"><input type="checkbox" class="gp-scan-chk" ${r.on ? "checked" : ""}><span class="box">${App.icon(GP_CHECK)}</span></label>
         <input class="gp-se-name" value="${App.esc(r.name)}" spellcheck="false" title="${r.ingredient_id ? "Already in the catalog" : "New ingredient"}">
         <input class="gp-se-qty num" value="${App.esc(r.qty)}" spellcheck="false" title="${r.estimated ? "Size guessed — it wasn't printed" : "Amount"}">
-        ${mark}
-        <button class="icon-btn gp-scan-at ${at ? "where-" + at : ""}" title="${at ? GP_PLACES[at][1] + " — tap to move" : "Its usual place — tap to pick"}">${App.icon(at ? GP_PLACES[at][0] : GP_PANTRY)}</button>
+        <div class="gp-scan-sub">
+          <span class="gp-scan-from dim num" title="As printed on the receipt">${App.esc(from)}</span>
+          ${r.learned ? `<span class="gp-scan-mark" title="Filled in from what you changed before">${App.icon(GP_USUAL)}</span>` : ""}
+          ${mark}
+          <span class="gp-stock-pick gp-scan-pick">${Object.keys(GP_PLACES).map(w =>
+            `<button class="icon-btn where-${w}${w === at ? " on" : ""}" data-where="${w}" title="${GP_PLACES[w][1]}">${App.icon(GP_PLACES[w][0])}</button>`).join("")}</span>
+        </div>
       </div>`);
       if (r.estimated) el.querySelector(".gp-se-qty").classList.add("guess");
       el.querySelector(".gp-scan-chk").addEventListener("change", (e) => { r.on = e.target.checked; r.chose = true; this._drawScan(); });
@@ -1051,19 +1072,11 @@ App.groceriesPanel = {
       _gpSuggest(nm, null, { week: () => this._weekStart, onPick: (item) => { r.name = item.name; r.ingredient_id = item.id || null; } });
       nm.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.keyCode === 13) { e.preventDefault(); App.ingSuggest.takeActive(nm); nm.blur(); } });
       el.querySelector(".gp-se-qty").addEventListener("input", (e) => { r.qty = e.target.value; r.estimated = false; });
-      el.querySelector(".gp-scan-at").addEventListener("click", async () => {
-        r.where = order[(order.indexOf(at) + 1) % order.length];
-        if (rc) { this._drawScan(); return; }          // a receipt's places are already picked: this only moves one
-        // the place icon sends it: this row goes into the Pantry there at once
-        if (r.name.trim() && await this._addStock(r.name.trim(), r.qty.trim() || "1", r.where, true)) {
-          this._teach([r]);
-          sc.rows = sc.rows.filter(x => x !== r);
-          if (!sc.rows.length) this._scan = null;
-          App.toast(`${r.name.trim()} → ${GP_PLACES[r.where][1].toLowerCase()}`);
-          this._reload();
-        }
-        this._drawScan();
-      });
+      // where it goes: picked here, sent with everything else by the button at the bottom
+      el.querySelectorAll(".gp-scan-pick button").forEach(btn => btn.addEventListener("click", () => {
+        r.where = btn.dataset.where;
+        el.querySelectorAll(".gp-scan-pick button").forEach(x => x.classList.toggle("on", x === btn));
+      }));
       box.appendChild(el);
     });
     box.querySelector(".gp-scan-x").addEventListener("click", () => { this._scan = null; this._drawScan(); });
@@ -1079,7 +1092,7 @@ App.groceriesPanel = {
         else r.failed = true;
       }
       sc.rows = sc.rows.filter(r => !r.added && r.on);
-      if (!sc.rows.length) this._scan = null;
+      if (!sc.rows.length) { this._scan = null; setTimeout(() => this._backToDay(), 0); }
       App.toast(`${added} added${sc.rows.length ? ` · ${sc.rows.length} need an amount it can weigh` : ""}`);
       this._drawScan();
       this._reload();

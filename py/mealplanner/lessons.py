@@ -1,7 +1,9 @@
 """What was changed on a scan's rows, remembered for the next scan (Storm 2026-12-03: "and it learns from
 what i change, obviously"). Code, not the model: a receipt line is known by what's printed on it (prices and
 weights stripped), a shelf item by the name it was read as. A lesson holds only what was changed -- the name,
-the place, the amount of one, or "leave this one unticked". Kept in stock.json `learned`.
+the place, the amount of one, or "leave this one unticked". A place is also learned for the ITEM, and a
+corrected name for the misreading, so both carry to other lines and stores; the line's own lesson wins.
+Kept in stock.json `learned`.
 """
 from __future__ import annotations
 
@@ -52,12 +54,25 @@ def amount(one: str, count: float) -> str:
     return one if abs(count - 1) < 0.01 else f"{count:g} x {one}"
 
 
+def _for_items(changes: list[dict]) -> list[dict]:
+    """What a change says about the item itself, beyond the one line it was made on."""
+    out = []
+    for c in changes:
+        now, was = (c.get("name") or c.get("item") or "").strip(), (c.get("was") or "").strip()
+        if c.get("where") and now:                       # "this goes in the freezer", wherever it's bought
+            out.append({"key": name_key(now), "where": c["where"]})
+        if c.get("name") and was and name_key(was) != name_key(now):     # "that reading means this"
+            out.append({"key": name_key(was), "name": now, "ingredient_id": c.get("ingredient_id")})
+    return out
+
+
 def learn(changes: list[dict]) -> int:
-    """Each: {key, count?, name?, ingredient_id?, qty?, where?, skip?} -- only the fields that were changed."""
+    """Each: {key, count?, name?, ingredient_id?, qty?, where?, skip?} -- only the fields that were changed --
+    plus `item` (the row's name now) and `was` (the name it was read as)."""
     data = store.load(stock.STOCK_FILE, {"corrections": []})
     known = data.get("learned", {})
     n = 0
-    for c in changes:
+    for c in _for_items(changes) + changes:             # items first: a line's own say is written last
         key = str(c.get("key") or "")
         if not key[2:]:
             continue
