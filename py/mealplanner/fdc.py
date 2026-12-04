@@ -28,7 +28,7 @@ from typing import Optional
 import requests
 
 from . import config
-from .paths import FDC_CACHE_FILE, ensure_dirs
+from .paths import DATA_DIR, FDC_CACHE_FILE, ensure_dirs
 
 BASE = "https://api.nal.usda.gov/fdc/v1"
 SEARCH_TTL = 30 * 24 * 3600  # 30 days
@@ -87,6 +87,15 @@ def available() -> bool:
 
 def _connect() -> sqlite3.Connection:
     ensure_dirs()
+    if not FDC_CACHE_FILE.parent.exists():     # a machine that has never had its own cache folder (jorm): make it, seeded from Dropbox's old copy
+        FDC_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        old = DATA_DIR / "fdc_cache.sqlite"
+        if old.exists() and old != FDC_CACHE_FILE:
+            try:
+                import shutil
+                shutil.copy2(old, FDC_CACHE_FILE)
+            except OSError:
+                pass
     conn = sqlite3.connect(str(FDC_CACHE_FILE))
     conn.execute("""CREATE TABLE IF NOT EXISTS fdc_search (
         query TEXT PRIMARY KEY, results TEXT NOT NULL, fetched_at REAL NOT NULL)""")

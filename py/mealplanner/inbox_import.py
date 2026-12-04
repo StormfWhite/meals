@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import bangers, board, ingredients, recipe_import, recipes
+from . import bangers, board, canon, ingredients, recipe_import, recipe_type, recipes
 from .paths import DATA_DIR
 
 INBOX = DATA_DIR / "inbox"
@@ -97,13 +97,15 @@ def import_text(text: str, resolve_later: bool = False) -> Optional[str]:
         if re.match(r"\s*https?://", it.get("name") or ""):
             continue                              # the source link, not an ingredient
         unit = it.get("unit") or "each"
-        ing = by_name.get(it["name"].lower())
+        nm = canon.canon(it["name"])                  # "Kosher salt" / "fine sea salt" -> salt: one entry per thing
+        ing = by_name.get(nm.lower())
         if ing is None:
-            ing = ingredients.add(it["name"], "other", unit, {}, None, None)
-            by_name[it["name"].lower()] = ing
+            ing = ingredients.add(nm, canon.category_for(nm) or "other", unit, {}, None, None)
+            by_name[nm.lower()] = ing
             fresh.append(ing["id"])
-        rows.append({"ingredient_id": ing["id"], "qty": it.get("qty") or 0, "unit": unit, "note": it.get("note") or ""})
-    recipe = recipes.add(name, 4, rows, ["shared"], parsed.get("notes") or "")
+        rows.append({"ingredient_id": ing["id"], "qty": it.get("qty") or 0, "unit": unit, "note": it.get("note") or "",
+                     "group": it.get("group") or ""})
+    recipe = recipes.add(name, 4, rows, ["shared", recipe_type.guess(name)], parsed.get("notes") or "")
     if link:
         recipes.update(recipe["id"], source_url=link)
     def _resolve():
@@ -145,6 +147,28 @@ def run_once() -> int:
     return done
 
 
+def run_cli() -> int:
+    """What meal-planner-inbox.service runs on the laptop.
+
+    While jorm's server is up it is the ONLY writer of the shared data: importing here too made two
+    writers save recipes.json + ingredients.json at once and Dropbox set one side's records aside as a
+    "conflicted copy" (11 ingredients vanished from a recipe, 2026-11-21). So with jorm up this only
+    nudges jorm's own /api/inbox to take in the files (Dropbox delivers them to it), retrying while
+    they sit unsynced. Only when jorm is unreachable does it import here, as before."""
+    from . import shared
+    if not shared.up():
+        return run_once()
+    for _ in range(18):                                    # ~3 min for Dropbox to hand the files over
+        if not INBOX.exists() or not (list(INBOX.glob("*.txt")) + list(INBOX.glob("*.json"))):
+            break
+        try:
+            shared.get("/api/inbox")
+        except Exception as e:                             # noqa: BLE001 - jorm busy/restarting: try again
+            log.info("jorm didn't answer: %s", e)
+        time.sleep(10)
+    return 0
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    print(run_once())
+    print(run_cli())

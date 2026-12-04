@@ -42,7 +42,9 @@ LEARNING_FILE = DATA_DIR / "learning.json"
 ROUTINES_FILE = DATA_DIR / "routines.json"
 PLACES_FILE = DATA_DIR / "places.json"
 PRICES_FILE = DATA_DIR / "prices.json"
-FDC_CACHE_FILE = DATA_DIR / "fdc_cache.sqlite"
+# Local to each machine, NOT in the Dropbox DATA_DIR: Dropbox swapping a live SQLite file gave
+# "readonly database" errors and 15 conflicted copies (2026-11-21). The phone build already treats it as local-only.
+FDC_CACHE_FILE = Path.home() / ".local" / "share" / "meal-planner" / "fdc_cache.sqlite"
 # Rebuildable from OpenStreetMap, unlike everything above it -- deleting
 # this only costs one Overpass call per place.
 STORES_CACHE_FILE = DATA_DIR / "stores_cache.json"

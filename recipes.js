@@ -7,6 +7,9 @@
 window.App = window.App || {};
 
 const RC_NOTE = '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6"/><path d="M8 13h8M8 17h5"/>';
+// kind of dish -> its icon (emoji, like the rest of the app's small marks); order = the order of the list
+const RC_TYPES = [["breakfast", "🥐"], ["soup", "🥣"], ["curry", "🍛"], ["main", "🍽"], ["salad", "🥗"],
+                  ["side", "🥔"], ["sauce", "🫙"], ["snack", "🍿"], ["sweet", "🍰"], ["drink", "🥤"]];
 const RC_LIST = '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>';
 
 App.recipes = {
@@ -38,7 +41,16 @@ App.recipes = {
     if (this._recipes.length === 0) {
       list.innerHTML = `<div class="empty-state">${App.icon('<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>')}<div>No recipes yet. Add one to start building your week.</div></div>`;
     } else {
-      this._recipes.forEach(r => list.appendChild(this._recipeRow(r)));
+      // grouped by kind of dish (a plain tag, see mealplanner/recipe_type.py); untagged ones last
+      const order = RC_TYPES.map(t => t[0]);
+      const typeOf = r => (r.tags || []).find(t => order.includes(t)) || "";
+      RC_TYPES.map(t => t[0]).concat([""]).forEach(t => {
+        const mine = this._recipes.filter(r => typeOf(r) === t);
+        if (!mine.length) return;
+        const meta = RC_TYPES.find(x => x[0] === t);
+        if (meta) list.appendChild(App.el(`<div class="rc-type" title="${meta[0]}">${meta[1]}<span>${meta[0]}</span><b>${mine.length}</b></div>`));
+        mine.forEach(r => list.appendChild(this._recipeRow(r)));
+      });
     }
     body.querySelector("#new-recipe-btn").addEventListener("click", () => this._openEditor(null));
     body.querySelector("#import-recipe-btn").addEventListener("click", () => this._openImport());
@@ -68,7 +80,7 @@ App.recipes = {
     for (const it of parsed.ingredients) {
       const unit = it.unit || "each";
       const ingredient_id = await App.resolveIngredientId(it.name, unit, ings, true);
-      rows.push({ ingredient_id, qty: it.qty || 0, unit, note: it.note || "" });
+      rows.push({ ingredient_id, qty: it.qty || 0, unit, note: it.note || "", group: it.group || "" });
     }
     await App.api("/api/recipes", { method: "POST", body: { name: parsed.name, servings: 4, ingredients: rows, tags, notes: parsed.notes || "", source_url } });
   },
@@ -120,10 +132,12 @@ App.recipes = {
     row.querySelector(".ing-remove").addEventListener("click", () => {
       const parent = row.parentNode, next = row.nextSibling;
       row.remove();
+      App.paintGroups(parent);
       const label = row.querySelector(".ing-name").value.trim() || "Ingredient";
-      App.undoToast(`${label} removed`, () => { if (parent && !row.isConnected) parent.insertBefore(row, next && next.parentNode === parent ? next : null); });
+      App.undoToast(`${label} removed`, () => { if (parent && !row.isConnected) { parent.insertBefore(row, next && next.parentNode === parent ? next : null); App.paintGroups(parent); } });
     });
     row.dataset.note = (item && item.note) || "";
+    row.dataset.group = (item && item.group) || "";
     // Enter walks the line like a meal block: name → amount → a new line below (keyboard stays up)
     // the same ranked dropdown as a meal's lines; Enter finishes a started name ("ban" -> banana)
     App.ingSuggest.attach(row.querySelector(".ing-name"), {
@@ -141,7 +155,9 @@ App.recipes = {
       }
       const next = this._ingredientRow(null);
       next.querySelector(".ing-unit").value = "";
+      next.dataset.group = row.dataset.group || "";               // typed under a part: stays in that part
       row.after(next);
+      App.paintGroups(row.parentNode);
       next.querySelector(".ing-name").focus();
     });
     row.querySelectorAll("input").forEach(i => i.setAttribute("enterkeyhint", "enter"));
@@ -288,9 +304,14 @@ App.recipes = {
     const lines = recipe ? recipe.ingredients : imported ? imported.ingredients : [];
     const rows = lines.length ? lines.map(it => this._ingredientRow(it)) : [this._ingredientRow(null)];
     rows.forEach(r => ingWrap.appendChild(r));
+    App.paintGroups(ingWrap);
 
     document.getElementById("rf-add-ing").addEventListener("click", () => {
-      ingWrap.appendChild(this._ingredientRow(null));
+      const last = ingWrap.lastElementChild;
+      const row = this._ingredientRow(null);
+      if (last) row.dataset.group = last.dataset.group || "";      // a line added under a part belongs to it
+      ingWrap.appendChild(row);
+      App.paintGroups(ingWrap);
     });
 
     document.getElementById("rf-save").addEventListener("click", async () => {
@@ -310,7 +331,7 @@ App.recipes = {
         const unit = row.querySelector(".ing-unit").value.trim() || "each";
         if (!iname) continue;
         const ingredient_id = await this._resolveIngredientId(iname, unit);
-        ingredients.push({ ingredient_id, qty, unit, note: row.dataset.note || "" });
+        ingredients.push({ ingredient_id, qty, unit, note: row.dataset.note || "", group: row.dataset.group || "" });
       }
 
       const body = { name, servings, ingredients, tags, notes };

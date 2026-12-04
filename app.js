@@ -311,6 +311,18 @@ App.icon = function (path) {
   return `<svg class="icon" viewBox="0 0 24 24">${path}</svg>`;
 };
 
+/* A recipe with two parts ("Cashew cheese" + the squash) is still one list of lines; each line may carry
+ * `data-group`, and the first line of a part gets .group-first, which draws the part's name (style.css).
+ * Call after rows are drawn / added / removed. Display only -- nothing about groups touches nutrition. */
+App.paintGroups = function (wrap) {
+  let prev = "";
+  Array.from(wrap.children).forEach(r => {
+    const g = r.dataset.group || "";
+    r.classList.toggle("group-first", !!g && g !== prev);
+    if (g) prev = g;
+  });
+};
+
 App.el = function (html) {
   const t = document.createElement("template");
   t.innerHTML = html.trim();

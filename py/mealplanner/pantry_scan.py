@@ -11,8 +11,9 @@ was taken. Everything else is code: the amount is built in the forms the Pantry 
 food seen twice is one row, and the place picked in the Pantry beats the model's guess. Nothing is
 added here: the rows come back to be checked and ticked in the Pantry first.
 
-The model runs through StudyCode's model_manager in a subprocess (_ai_worker.py), so only the
-laptop can do this; the phone asks the laptop through Dropbox (tools/scan_relay.py).
+Where StudyCode is (the laptop) the model runs through its model_manager in a subprocess
+(_ai_worker.py); anywhere else (jorm, where the shared server lives) jorm's own Ollama is asked
+directly. The off-tailnet phone page asks the laptop through Dropbox (scan_relay.py).
 """
 from __future__ import annotations
 
@@ -27,7 +28,9 @@ from . import ingredients
 
 STUDYCODE = Path(os.environ.get("MEALPLANNER_STUDYCODE", str(Path.home() / "Documents" / "apps" / "StudyCode")))
 WORKER = Path(__file__).with_name("_ai_worker.py")
-TIMEOUT_S = 240
+TIMEOUT_S = 300
+OLLAMA = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
+VISION_MODEL = os.environ.get("MEALPLANNER_VISION_MODEL", "qwen3-vl:8b-instruct")
 PLACES = ("fridge", "pantry", "freezer")
 UNITS = {"can", "jar", "bag", "box", "bottle", "carton", "package", "tub", "tin", "pouch", "container",
          "bunch", "head", "block", "each", "loaf", "dozen", "stick", "bar"}
@@ -70,6 +73,39 @@ def available() -> bool:
     return WORKER.exists() and py.exists() and (STUDYCODE / "model_manager.py").exists()
 
 
+# models on jorm that can see; any of these already loaded is used as it is
+SEEING = (VISION_MODEL, "gemma4:26b-a4b-it-qat", "gemma4:12b-it-qat")
+
+
+def _model() -> tuple[str, int]:
+    """(model, context). jorm has one card and its night jobs keep a big model on it: asking for a different
+    one waits on a swap past the time limit. A loaded one that can see is asked at its own context size
+    (another size would reload it)."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(OLLAMA + "/api/ps", timeout=5) as r:
+            for m in json.load(r).get("models") or []:
+                if m.get("name") in SEEING:
+                    return m["name"], int(m.get("context_length") or 16384)
+    except (OSError, ValueError, AttributeError):
+        pass
+    return VISION_MODEL, 16384
+
+
+def _ollama(image: bytes, prompt: str) -> str:
+    import urllib.request
+    model, ctx = _model()
+    body = {"model": model, "stream": False, "format": "json", "think": False,
+            "messages": [{"role": "user", "content": prompt, "images": [base64.b64encode(image).decode()]}],
+            "options": {"temperature": 0, "num_ctx": ctx, "num_predict": 6000}}
+    req = urllib.request.Request(OLLAMA + "/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
+            return json.load(r)["message"]["content"]
+    except (OSError, ValueError, KeyError) as e:
+        raise RuntimeError(f"the photo reader didn't answer ({e})")
+
+
 def _known_names() -> list[str]:
     names = sorted({i["name"] for i in ingredients.list_ingredients() if not i.get("made")}, key=str.lower)
     return names[:400]
@@ -78,7 +114,7 @@ def _known_names() -> list[str]:
 def _ask(image: bytes, prompt: str, mime: str) -> str:
     import subprocess           # here, not at the top: the phone runs this package in the browser
     if not available():
-        raise RuntimeError("the photo reader runs on the laptop (StudyCode's model_manager isn't here)")
+        return _ollama(image, prompt)
     req = json.dumps({"prompt": prompt, "image_b64": base64.b64encode(image).decode(), "mime": mime})
     try:
         out = subprocess.run([str(STUDYCODE / ".venv" / "bin" / "python"), str(WORKER)], input=req,

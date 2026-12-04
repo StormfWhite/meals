@@ -17,7 +17,7 @@ import logging
 import os
 import time
 
-from . import pantry_scan
+from . import pantry_scan, receipt_scan
 from .paths import DATA_DIR
 
 INBOX = DATA_DIR / "scan-in"
@@ -48,7 +48,7 @@ def answer(req_path) -> None:
     log.info("reading %s", rid)
     try:
         image, mime = pantry_scan.decode_image(req.get("image") or "")
-        out = {"ok": True, "result": pantry_scan.scan(image, req.get("where"), mime)}
+        out = {"ok": True, "result": receipt_scan.scan(image, req.get("where"), mime, req.get("week"))}
     except Exception as e:                          # noqa: BLE001 - the phone shows it
         out = {"ok": False, "error": str(e) or e.__class__.__name__}
     _write(OUTBOX / f"{rid}.json", out)

@@ -547,3 +547,17 @@ def delete(ingredient_id: str) -> bool:
     data["ingredients"] = [i for i in data["ingredients"] if i["id"] != ingredient_id]
     _save(data)
     return len(data["ingredients"]) < before
+
+
+def rederive_shop_lists() -> list[str]:
+    """Every ingredient whose list the user never picked gets the list its name/category says today (a category
+    fixed by hand used to leave the old list behind). Returns the names that moved."""
+    moved = []
+    for ing in list_ingredients():
+        if ing.get("shop_list_locked"):
+            continue
+        want = aisles.classify(ing["name"], ing.get("category", "other"))
+        if ing.get("shop_list") != want:
+            update(ing["id"], shop_list=want, lock_shop_list=False)
+            moved.append(f"{ing['name']}: {ing.get('shop_list')} -> {want}")
+    return moved

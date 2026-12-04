@@ -51,6 +51,9 @@ const GP_POT = '<path d="M4 10h16v7a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3Z"/><path d="M2
 const GP_PLACES = { fridge: [GP_FRIDGE, "Fridge"], pantry: [GP_DRY, "Dry"], freezer: [GP_SNOW, "Freezer"] };
 const gpPlace = (where, cls = "") => `<span class="gp-place where-${where} ${cls}" title="${GP_PLACES[where][1]}">${App.icon(GP_PLACES[where][0])}</span>`;
 const GP_BARCODE = '<path d="M4 5v14M7 5v14M11 5v14M14 5v14M18 5v14M20 5v14"/>';
+const GP_SEARCH = '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>';
+const GP_PICTURE = '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 19 5-5 4 4 3-3 4 4"/>';
+const GP_RECEIPT = '<path d="M5 3h14v18l-2.5-1.5L14 21l-2-1.5L10 21l-2.5-1.5L5 21Z"/><path d="M8.5 8h7M8.5 12h7M8.5 16h4"/>';
 const GP_WARN = '<path d="M12 3 2 20h20Z"/><path d="M12 10v4M12 17h.01"/>';
 const GP_USUAL = '<path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/>';
 const gpPhone = () => window.matchMedia("(max-width: 760px)").matches;
@@ -234,9 +237,6 @@ App.groceriesPanel = {
           <span class="gp-count dim num gp-stock-n"></span>
           <span class="gp-stock-chev">${App.icon(GP_DOWN)}</span>
         </button>
-        <!-- in the head, not under 20+ rows: one tap whether the Pantry is open or not (Storm 2026-10-26) -->
-        <label class="icon-btn gp-stock-cam" title="Photo of the fridge, pantry or freezer — fills in what's there to check and add">${App.icon(GP_CAMERA)}<input type="file" accept="image/*" capture="environment" hidden></label>
-        <button class="icon-btn gp-stock-bar" title="Scan a barcode — fills the add row with what it is">${App.icon(GP_BARCODE)}</button>
         </div>
         <div class="gp-stock-body"${this._stockOpen ? "" : " hidden"}>
         <div class="gp-rows" id="gp-stock-rows"></div>
@@ -250,6 +250,12 @@ App.groceriesPanel = {
           </span>
         </div>
         <div class="gp-scan" hidden></div>
+        <!-- at the foot, and stuck there: find something, or point the one camera at it (Storm 2026-12-03) -->
+        <div class="gp-stock-search">
+          <label class="gp-stock-qbox">${App.icon(GP_SEARCH)}<input class="gp-stock-q" type="search" placeholder="Search pantry…" value="${App.esc(this._stockQ || "")}" autocomplete="off" spellcheck="false" enterkeyhint="search"></label>
+          <button class="icon-btn gp-stock-qadd" title="Not here — add it">${App.icon(GP_PLUS)}</button>
+          <button class="icon-btn gp-stock-camera" title="Camera: barcodes, receipts, or a photo of the shelves">${App.icon(GP_CAMERA)}</button>
+        </div>
         </div>
       </div>
     `;
@@ -477,27 +483,86 @@ App.groceriesPanel = {
     // what's in the catalog, and saved meals (a meal's name + a count puts meal blocks away)
     _gpSuggest(nameIn, qtyIn, { week: () => this._weekStart,
       extra: () => ((App.plan && App.plan._recipes) || []).map(r => ({ name: r.name, reason: "meal" })) });
-    // a photo: what's in it comes back as rows to check (pantry_scan.py), never straight in
-    c.querySelector(".gp-stock-cam input").addEventListener("change", async (e) => {
-      const file = (e.target.files || [])[0];
-      e.target.value = "";
-      if (!file) return;
-      if (!this._stockOpen) this._toggleStock(true);
-      this._scan = { reading: true, where };
-      this._drawScan();
-      try {
-        const image = await App.shrinkPhoto(file);
-        const res = await App.api(`/api/stock/${this._weekStart}/scan`, { method: "POST", body: { image, where } });
-        this._scan = { where: res.where, rows: res.items.map(r => ({ ...r, on: true })) };
-        if (!res.items.length) { this._scan = null; App.toast("Nothing in that photo to add"); }
-      } catch (err) {
-        this._scan = null;
-        App.toast(`Couldn't read the photo — ${err.message}`);
-      }
-      this._drawScan();
+    const q = c.querySelector(".gp-stock-q");
+    q.addEventListener("input", () => { this._stockQ = q.value; this._filterStock(); });
+    q.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.keyCode === 13) { e.preventDefault(); q.blur(); } });
+    c.querySelector(".gp-stock-qadd").addEventListener("click", () => {
+      nameIn.value = q.value.trim(); q.value = ""; this._stockQ = ""; this._filterStock();
+      qtyIn.focus();
     });
-    c.querySelector(".gp-stock-bar").addEventListener("click", () => this._barcode());
+    c.querySelector(".gp-stock-camera").addEventListener("click", () => this._barcode());
     this._drawScan();
+  },
+
+  /* The search box: rows that don't have every word typed are hidden, and a section with none left goes with
+   * them. Only hides -- nothing is redrawn, so typing never moves the caret or reorders anything. */
+  _filterStock() {
+    const c = this._container, wrap = c && c.querySelector("#gp-stock-rows");
+    if (!wrap) return;
+    const words = (this._stockQ || "").toLowerCase().split(/\s+/).filter(Boolean);
+    let head = null, shown = 0, any = 0;
+    const close = () => { if (head) head.hidden = words.length > 0 && !shown; };
+    for (const el of wrap.children) {
+      if (el.classList.contains("gp-stock-sub")) { close(); head = el; shown = 0; continue; }
+      const name = el.querySelector(".gp-row-name"), edit = el.querySelector(".gp-se-name");
+      if (!name && !edit) continue;                       // the empty note
+      const text = (name ? name.textContent : edit.value).toLowerCase();
+      const hit = words.every(w => text.includes(w));
+      el.hidden = !hit;
+      if (hit) { shown++; any++; }
+    }
+    close();
+    const add = c.querySelector(".gp-stock-qadd");
+    if (add) add.classList.toggle("show", words.length > 0 && !any);
+  },
+
+  /* A photo from the one camera: a receipt or the shelves (receipt_scan.py tells which). Either way it comes
+   * back as rows to tick, never straight in. */
+  async _readPhoto(image) {
+    if (!this._stockOpen) this._toggleStock(true);
+    const where = this._scanWhere || null;
+    this._scan = { reading: true };
+    this._drawScan();
+    try {
+      const res = await App.api(`/api/stock/${this._weekStart}/scan`, { method: "POST", body: { image, where, week: this._weekStart } });
+      if (res.kind === "receipt") {
+        this._scan = { receipt: res.receipt, rows: res.items.map(r => ({ ...r })) };
+        if (!res.items.length) App.toast(res.receipt.id ? "Receipt saved — no food on it" : "No food on that receipt");
+      } else {
+        this._scan = { where: res.where, rows: res.items.map(r => ({ ...r, on: true })) };
+      }
+      if (!res.items.length) { this._scan = null; if (res.kind !== "receipt") App.toast("Nothing in that photo to add"); }
+    } catch (err) {
+      this._scan = null;
+      App.toast(`Couldn't read the photo — ${err.message}`);
+    }
+    this._drawScan();
+    const box = this._container.querySelector(".gp-scan");
+    if (box && !box.hidden) box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  },
+
+  /* The ticked rows of a receipt go in together (receipt-apply): each to its place, and a list row typed by
+   * hand for it is done with. A row whose amount can't be weighed stays, marked. */
+  async _applyReceipt(sc) {
+    const send = sc.rows.filter(x => x.on && x.name.trim());
+    if (!send.length) return;
+    try {
+      const res = await App.api(`/api/stock/${this._weekStart}/receipt-apply`, { method: "POST", body: { key: sc.receipt.key,
+        rows: send.map(r => ({ name: r.name.trim(), qty: r.qty.trim() || "1", where: r.where, ingredient_id: r.ingredient_id })) } });
+      const done = new Set(res.added.map(n => send[n]));
+      res.failed.forEach(n => { send[n].failed = true; });
+      sc.rows = sc.rows.filter(r => !done.has(r) && r.on);
+      if (!sc.rows.length) this._scan = null;
+      this._stock = res.items;
+      res.new.forEach(id => App.resolveLater(id, () => this.refresh()));
+      App.toast(`${done.size} added${sc.rows.length ? ` · ${sc.rows.length} need an amount it can weigh` : ""}`);
+      if (App.plan && App.plan.refreshSources) App.plan.refreshSources();
+    } catch (e) {
+      App.toast(`Couldn't add the receipt — ${e.message}`);
+    }
+    this._drawScan();
+    this._drawStock();
+    this._reload();
   },
 
   /* Barcodes -> the Pantry, as fast as you can point. The camera stays open: each code it reads is looked
@@ -597,6 +662,11 @@ App.groceriesPanel = {
         <span class="gp-bar-n num"></span><span class="gp-stock-pick gp-bar-where">${placeBtns}</span>
         <button class="icon-btn gp-scan-x" title="Done">${App.icon(GP_X)}</button></div>
       <div class="gp-bar-view"><video class="gp-bar-video" playsinline muted></video><div class="gp-bar-frame"></div><div class="gp-bar-msg dim">Starting the camera…</div></div>
+      <div class="gp-bar-shoot">
+        <label class="icon-btn gp-bar-pick" title="A photo you already have">${App.icon(GP_PICTURE)}<input type="file" accept="image/*" hidden></label>
+        <button class="gp-bar-shutter" title="Take the picture: a receipt, or the shelves">${App.icon(GP_RECEIPT)}<span></span>${App.icon(GP_PANTRY)}</button>
+        <span></span>
+      </div>
       <div class="gp-bar-tape"></div>
       <input class="gp-bar-code num" inputmode="numeric" placeholder="or type the digits · Enter" spellcheck="false" autocomplete="off">`;
     const view = box.querySelector(".gp-bar-view"), video = box.querySelector("video"), msg = box.querySelector(".gp-bar-msg");
@@ -610,6 +680,31 @@ App.groceriesPanel = {
     const close = () => { live = false; if (stream) stream.getTracks().forEach(t => t.stop()); box.hidden = true; box.innerHTML = ""; this._scanner = null; this.refresh(); };
     box.querySelector(".gp-scan-x").addEventListener("click", close);
     this._scanner = { close, box };
+
+    const pick = box.querySelector(".gp-bar-pick input");
+    pick.addEventListener("change", async () => {
+      const file = (pick.files || [])[0];
+      if (!file) return;
+      close();                                          // the reading and the rows draw in this same box
+      try { await this._readPhoto(await App.shrinkPhoto(file, 2200)); }
+      catch (e) { App.toast(`Couldn't read the photo — ${e.message}`); }
+    });
+    const shoot = async () => {
+      if (!stream || !video.videoWidth) { pick.click(); return; }    // no live camera: take or choose one
+      let image;
+      try {                                             // the camera's full still where the browser can ask for it
+        const blob = await new ImageCapture(stream.getVideoTracks()[0]).takePhoto();
+        image = await App.shrinkPhoto(blob, 2200);
+      } catch (e) {
+        const cv = document.createElement("canvas");
+        cv.width = video.videoWidth; cv.height = video.videoHeight;
+        cv.getContext("2d").drawImage(video, 0, 0);
+        image = cv.toDataURL("image/jpeg", 0.9);
+      }
+      close();
+      this._readPhoto(image);
+    };
+    box.querySelector(".gp-bar-shutter").addEventListener("click", shoot);
 
     let ctx = null;                        // one shared audio context: a beep must not wait on creating one
     const beep = () => {
@@ -649,10 +744,7 @@ App.groceriesPanel = {
         const v = ni.value.trim(); if (!v) return;
         const p = { name: v, qty: "" }; this._upc.put(code, p); take(row, code, p);
       });
-      row.querySelector(".gp-bar-photo").addEventListener("click", () => {
-        close();                                                    // the photo flow draws in this same box
-        const f = this._container.querySelector(".gp-stock-cam input"); if (f) f.click();
-      });
+      row.querySelector(".gp-bar-photo").addEventListener("click", shoot);   // photograph the label instead
       ni.focus({ preventScroll: true });
     };
     // the amount: what the label says, else this ingredient's usual pack (said once, remembered), else it asks -- on the tape,
@@ -712,7 +804,7 @@ App.groceriesPanel = {
     // taken at once; the same one again only after it has been out of sight for 3 s (a second can of the same thing).
     let decode, scanning = false, busy = false, lockedCode = null, lastDetectAt = 0;
     const open = async () => {
-      try { return await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } } }); }
+      try { return await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } }); }
       catch (e) { if (e && e.name === "NotAllowedError") throw e; return await navigator.mediaDevices.getUserMedia({ video: true }); }   // any camera beats none
     };
     const stopCamera = () => { if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; video.srcObject = null; };
@@ -721,7 +813,7 @@ App.groceriesPanel = {
       if (!busy && video.readyState >= 2 && video.videoWidth) {
         busy = true;
         let code = null;
-        try { code = await decode(video); } catch (e) {}
+        try { code = decode && await decode(video); } catch (e) {}
         busy = false;
         const digits = code ? String(code).replace(/\D/g, "") : "";
         if (digits.length >= 8 && scanning) {
@@ -748,7 +840,7 @@ App.groceriesPanel = {
       }
       scanning = true; busy = false; loop();
     };
-    try { decode = await this._decoder(); } catch (e) { msg.textContent = "Couldn't load the scanner — type the digits"; return; }
+    try { decode = await this._decoder(); } catch (e) { App.toast("Barcode reader didn't load — photos still work"); }
     if (!live) return;
     if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) { msg.textContent = "No camera here — type the digits (or use a USB scanner)"; return; }
     start();
@@ -797,18 +889,27 @@ App.groceriesPanel = {
       return;
     }
     const n = sc.rows.filter(r => r.on).length;
+    const rc = sc.receipt;
+    const label = rc ? [rc.store || "Receipt", rc.date ? _gpDay(rc.date) : "", rc.total != null ? `$${rc.total.toFixed(2)}` : ""].filter(Boolean).join(" · ")
+      : "From the photo";
     box.innerHTML = `<div class="gp-scan-head">
-        <span class="field-label">${App.icon(GP_CAMERA)} From the photo</span>
+        <span class="field-label">${App.icon(rc ? GP_RECEIPT : GP_CAMERA)} ${App.esc(label)}</span>
+        ${rc && rc.added_on ? `<span class="gp-scan-seen" title="Tick rows only to add them again">added ${_gpDay(rc.added_on)}</span>` : ""}
+        ${rc && rc.id ? `<a class="icon-btn gp-scan-saved" href="${App.esc(rc.url)}/#id=${rc.id}" target="_blank" title="Saved in Receipts — open it">${App.icon(GP_RECEIPT)}</a>`
+          : rc ? `<span class="gp-scan-seen" title="Receipts didn't answer — it's kept and sent with the next scan">not saved yet</span>` : ""}
         <button class="icon-btn gp-scan-x" title="Discard">${App.icon(GP_X)}</button>
         <button class="btn-primary gp-scan-go" title="Add the ticked ones" ${n ? "" : "disabled"}>${App.icon(GP_CHECK)} ${n}</button>
       </div>`;
     const order = ["fridge", "pantry", "freezer"];
     sc.rows.forEach((r) => {
       const at = r.where || sc.where;
-      const el = App.el(`<div class="gp-row gp-scan-row${r.on ? "" : " off"}${r.failed ? " failed" : ""}">
+      const mark = r.ticked ? `<span class="gp-scan-mark" title="Already ticked off the list — it's counted">${App.icon(GP_CHECK)}</span>`
+        : r.on_list ? `<span class="gp-scan-mark on-list" title="On the grocery list — adding it covers the row">${App.icon(GP_CART)}</span>` : "";
+      const el = App.el(`<div class="gp-row gp-scan-row${r.on ? "" : " off"}${r.failed ? " failed" : ""}"${r.printed ? ` title="${App.esc(r.printed)}"` : ""}>
         <label class="check"><input type="checkbox" class="gp-scan-chk" ${r.on ? "checked" : ""}><span class="box">${App.icon(GP_CHECK)}</span></label>
         <input class="gp-se-name" value="${App.esc(r.name)}" spellcheck="false" title="${r.ingredient_id ? "Already in the catalog" : "New ingredient"}">
-        <input class="gp-se-qty num" value="${App.esc(r.qty)}" spellcheck="false" title="${r.estimated ? "Size guessed — the label wasn't readable" : "Amount"}">
+        <input class="gp-se-qty num" value="${App.esc(r.qty)}" spellcheck="false" title="${r.estimated ? "Size guessed — it wasn't printed" : "Amount"}">
+        ${mark}
         <button class="icon-btn gp-scan-at ${at ? "where-" + at : ""}" title="${at ? GP_PLACES[at][1] + " — tap to move" : "Its usual place — tap to pick"}">${App.icon(at ? GP_PLACES[at][0] : GP_PANTRY)}</button>
       </div>`);
       if (r.estimated) el.querySelector(".gp-se-qty").classList.add("guess");
@@ -821,6 +922,7 @@ App.groceriesPanel = {
       el.querySelector(".gp-se-qty").addEventListener("input", (e) => { r.qty = e.target.value; r.estimated = false; });
       el.querySelector(".gp-scan-at").addEventListener("click", async () => {
         r.where = order[(order.indexOf(at) + 1) % order.length];
+        if (rc) { this._drawScan(); return; }          // a receipt's places are already picked: this only moves one
         // the place icon sends it: this row goes into the Pantry there at once
         if (r.name.trim() && await this._addStock(r.name.trim(), r.qty.trim() || "1", r.where, true)) {
           sc.rows = sc.rows.filter(x => x !== r);
@@ -835,6 +937,7 @@ App.groceriesPanel = {
     box.querySelector(".gp-scan-x").addEventListener("click", () => { this._scan = null; this._drawScan(); });
     box.querySelector(".gp-scan-go").addEventListener("click", async (e) => {
       e.currentTarget.disabled = true;
+      if (rc) { await this._applyReceipt(sc); return; }
       let added = 0;
       for (const r of sc.rows.filter(x => x.on && x.name.trim())) {
         if (await this._addStock(r.name.trim(), r.qty.trim() || "1", r.where || sc.where, true)) { r.added = true; added++; }
@@ -849,6 +952,11 @@ App.groceriesPanel = {
   },
 
   _drawStock() {
+    this._paintStock();
+    this._filterStock();
+  },
+
+  _paintStock() {
     const wrap = this._container.querySelector("#gp-stock-rows");
     if (!wrap) return;                    // the plan was left while the stock was loading
     const items = this._stock || [], meals = this._meals || [];

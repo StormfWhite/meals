@@ -23,8 +23,8 @@ from fastapi.responses import JSONResponse, FileResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from mealplanner import (barcodes, watch, inbox_import, bangers, aisles, batches, board, bulk, config, fdc, gaps, groceries, household, ingredients,
-                         catalog, learning, nutrition, pantry_scan, places, prices, recipe_import, recipes, routines,
+from mealplanner import (barcodes, watch, inbox_import, bangers, aisles, batches, board, bulk, canon, config, fdc, gaps, groceries, household, ingredients,
+                         catalog, learning, nutrition, pantry_scan, places, prices, receipt_scan, recipe_import, recipes, routines,
                          stats, sides, stock,
                          suggest)
 from mealplanner.paths import DATA_DIR, ensure_dirs
@@ -323,6 +323,10 @@ def put_ingredient(ingredient_id: str, body: IngredientUpdateBody):
         if same:
             return {"ingredient": catalog.merge(ingredient_id, same["id"]), "merged": True}
     ing = ingredients.update(ingredient_id, **body.model_dump(exclude_none=True))
+    if (body.name or body.category) and not ing.get("shop_list_locked"):
+        # a changed name/category changes where it's sold -- unless the user picked a list themselves
+        ing = ingredients.update(ingredient_id, shop_list=aisles.classify(ing["name"], ing.get("category", "other")),
+                                 lock_shop_list=False)
     if body.name and body.name.strip().lower() != old["name"].strip().lower() and not ing.get("manual_nutrients"):
         # a corrected spelling is a different search: match it again (bannana -> banana)
         try:
@@ -464,6 +468,7 @@ class RecipeIngredient(BaseModel):
     qty: float
     unit: str
     note: str = ""  # free-text per-line note ("very ripe", "from the market") — never parsed
+    group: str = ""  # which part of the recipe the line belongs to ("Cashew cheese"); "" = the main part. Display only
 
 
 class RecipeBody(BaseModel):
@@ -1513,13 +1518,71 @@ class StockScanBody(BaseModel):
 
 @app.post("/api/stock/{week}/scan")
 def scan_stock(week: str, body: StockScanBody):
-    """A photo of the fridge / pantry / freezer -> rows to check and add (pantry_scan.py). Nothing
-    is added here. The phone never reaches this: its bridge hands the photo to the laptop."""
+    """A photo of a receipt or of the fridge / pantry / freezer -> rows to check and add
+    (receipt_scan.py). Nothing is added here; a receipt is saved in the Receipts app."""
     try:
         image, mime = pantry_scan.decode_image(body.image)
-        return pantry_scan.scan(image, body.where, mime)
+        out = receipt_scan.scan(image, body.where, mime, week)
     except (ValueError, RuntimeError) as e:
         raise HTTPException(502, str(e))
+    if out["kind"] == "receipt":
+        for row in out["items"]:
+            # a line with no size and nothing remembered: how big one usually is (the store's product)
+            if re.fullmatch(r"\d{1,2}", row["qty"]):
+                ing = ingredients.get(row["ingredient_id"]) if row["ingredient_id"] else None
+                if not (ing and nutrition.count_grams(ing)):
+                    try:
+                        pack = usual_pack(UsualPackBody(name=row["name"]))["text"]
+                        row["qty"] = pack if row["qty"] == "1" else f'{row["qty"]} x {pack}'
+                        row["estimated"] = True
+                    except HTTPException:
+                        pass
+    return out
+
+
+class ReceiptRow(BaseModel):
+    name: str
+    qty: str = "1"
+    where: Optional[str] = None
+    ingredient_id: Optional[str] = None
+
+
+class ReceiptApplyBody(BaseModel):
+    key: str
+    rows: list[ReceiptRow]
+
+
+@app.post("/api/stock/{week}/receipt-apply")
+def apply_receipt(week: str, body: ReceiptApplyBody):
+    """The ticked rows of a receipt: each into its place, a hand-added list row for it cleared.
+    `failed` = rows whose amount couldn't be weighed (nothing of theirs was added)."""
+    added, failed, new = [], [], []
+    for n, row in enumerate(body.rows):
+        name = row.name.strip()
+        if not name:
+            continue
+        ing = ingredients.get(row.ingredient_id) if row.ingredient_id else None
+        if ing is None:
+            ing = receipt_scan.match(name, receipt_scan._catalog())
+        if ing is None:
+            ing = ingredients.add(name, category=canon.category_for(name) or "other")
+            new.append(ing["id"])
+        grams = stock.text_to_g(ing, row.qty or "1")
+        if not grams and not ing.get("fdc_id"):     # "6" bananas weighs once USDA says what one is
+            try:
+                ing = ingredients.resolve_usda(ing["id"]) or ing
+                grams = stock.text_to_g(ing, row.qty or "1")
+            except Exception:
+                pass
+        if not grams:
+            failed.append(n)
+            continue
+        stock.add(ing["id"], grams, week, row.where if row.where in receipt_scan.PLACES else None)
+        receipt_scan.bought(week, ing["id"])
+        added.append(n)
+    if added:
+        receipt_scan.remember(body.key)
+    return {"added": added, "failed": failed, "new": new, "items": stock.Ledger().on_hand(week)}
 
 
 class StockMoveBody(BaseModel):

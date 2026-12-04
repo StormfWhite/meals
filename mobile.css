@@ -105,6 +105,16 @@ body.offline #topbar::after { content: "offline · saved on this phone"; font-si
   .gp-row .icon-btn.gp-se-ok { display: inline-flex; width: 34px; height: 34px; }
   .gp-stock-chev svg { width: 17px; height: 17px; }
   .gp-stock-qty { width: 64px; }
+  .gp-stock-q { font-size: 16px; padding: 9px 0; }
+  .gp-row .icon-btn.gp-scan-at { display: inline-flex; width: 36px; height: 36px; flex: none; }
+  .gp-row .icon-btn.gp-scan-at svg { width: 20px; height: 20px; }
+  .gp-stock-search::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: calc(64px + env(safe-area-inset-bottom)); background: var(--panel); }   /* the strip under it (Bangers sits there): no rows peeking through */
+  .gp-scan:not([hidden]) ~ .gp-stock-search::after { display: none; }
+  .gp-stock-qbox svg { width: 17px; height: 17px; }
+  .gp-stock-camera, .gp-stock-qadd { width: 42px; height: 42px; display: inline-flex; align-items: center; justify-content: center; }
+  .gp-stock-camera svg, .gp-stock-qadd svg { width: 23px; height: 23px; }
+  .gp-bar-pick { width: 42px; height: 42px; }
+  .gp-bar-pick svg, .gp-scan-saved svg, .gp-scan-mark svg { width: 20px; height: 20px; }
   .gp-stock-name, .gp-stock-qty { font-size: 16px; }
   .gp-stock-pick .icon-btn { width: 34px; height: 34px; }
   .gp-stock-pick svg { width: 18px; height: 18px; }

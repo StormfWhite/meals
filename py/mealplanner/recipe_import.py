@@ -33,6 +33,7 @@ import zipfile
 from pathlib import Path
 from typing import Optional
 
+from . import canon
 from .paths import DATA_DIR
 
 NOTES_DIR = Path(os.environ.get("MEALPLANNER_NOTES", DATA_DIR.parent / "notes"))
@@ -56,7 +57,7 @@ _VULGAR = {"½": .5, "⅓": 1 / 3, "⅔": 2 / 3, "¼": .25, "¾": .75, "⅕": .2
 
 _NUM = r"(?:\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?(?:\s*[½⅓⅔¼¾⅕⅛⅜⅝⅞])?|[½⅓⅔¼¾⅕⅛⅜⅝⅞])"
 _AMOUNT = re.compile(rf"^(?P<num>{_NUM})(?:\s*(?:-|–|to)\s*{_NUM})?(?![\d/])\s*(?P<rest>.*)$")
-_UNIT_WORD = re.compile(r"^([A-Za-z]+)\.?(?=\s|$|,)")
+_UNIT_WORD = re.compile(r"^([A-Za-z]+)\.?(?=\s|$|,|/)")
 _TRAILING = re.compile(rf"^(?P<rest>.*\D)\s+(?P<num>{_NUM})\s*(?P<unit>[A-Za-z]+)?\.?$")
 _BULLET = re.compile(r"^\s*(?:[-*+•◦▪‣▢☐□◻✓✔]|\d+[.)]|- \[[ xX]\]|\[[ xX]\])\s+")
 _METHOD = re.compile(r"^(?:#+\s*)?(?:method|instructions?|directions?|steps?|preparation|prep|how to make( it)?|to make)\s*:?\s*$", re.I)
@@ -148,7 +149,11 @@ def parse_line(line: str) -> Optional[dict]:
     if cut and cut.start() > 0:
         note_bits.append(text[cut.start():].strip(" ,;-"))
         text = text[:cut.start()]
-    name = text.strip(" .,:;-")
+    name = text.strip(" .,:;-*")                                   # "maple syrup*" is a footnote marker
+    if qty is None:                                                # "Pinch of cayenne": an amount, said in words
+        pinch = re.match(r"^(?:a |an )?(pinch|dash|splash|handful)(?: of)?\s+(.+)$", name, re.I)
+        if pinch:
+            qty, unit, name = 1.0, _unit(pinch.group(1)) or "pinch", pinch.group(2)
     if not name:
         return None
     return {"name": name, "qty": qty, "unit": unit, "note": " ".join(b for b in note_bits if b)}
@@ -182,7 +187,7 @@ def parse_note(raw: str) -> dict:
     checklist = any(_CHECKBOX_ONLY.match(l) for l in rest)
     rest = [l for l in rest if not _JUNK.match(l)]
     bulleted = not checklist and any(_BULLET.match(l) for l in rest if l.strip())
-    items, method = [], []
+    items, method, group = [], [], ""
     for line in rest:
         if method or _METHOD.match(_plain(line)):
             method.append(line)
@@ -190,12 +195,30 @@ def parse_note(raw: str) -> dict:
         if not line.strip() or _ING_HEAD.match(_plain(line)):
             continue
         if bulleted and not _BULLET.match(line) and not (_AMOUNT.match(_plain(line)) and not _NUMBERED_HEAD.match(_plain(line))):
-            continue                                               # a sub-heading like "Marinade"; a line that
-                                                                   # starts with an amount is always an ingredient
+            # a sub-heading like "Marinade" (a line that starts with an amount is always an ingredient):
+            # the lines under it are that part of the recipe
+            group = _group_name(line)
+            continue
         item = parse_line(line)
         if item:
-            items.append(item)
+            for part in canon.split_pair(item["name"]):            # "salt and pepper" is two things to buy
+                one = dict(item, name=part)
+                if part != item["name"]:
+                    one.update(qty=None, unit="", note="")
+                if group:
+                    one["group"] = group
+                items.append(one)
+    if len({i.get("group", "") for i in items}) < 2:               # one part only: a heading says nothing
+        for i in items:
+            i.pop("group", None)
     return {"name": name, "ingredients": items, "notes": "\n".join(method[1:]).strip()}
+
+
+def _group_name(line: str) -> str:
+    """"For the cashew cheese:" / "## Tahini sauce" -> "Cashew cheese"."""
+    t = _plain(_BULLET.sub("", line.lstrip("#").strip())).strip(" :-–—*")
+    t = re.sub(r"^(?:for|to make)\s+the\s+", "", t, flags=re.I)             # "For the tahini sauce"; "For serving" stays as it is
+    return (t[:1].upper() + t[1:])[:40]
 
 
 # ── finding the notes ────────────────────────────────────────────────────

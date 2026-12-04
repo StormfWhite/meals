@@ -265,6 +265,7 @@ App.mealBlock = {
           <button class="icon-btn mb-row-x" title="Remove line" tabindex="-1">${App.icon('<path d="M18 6 6 18M6 6l12 12"/>')}</button>
         </div>
       `);
+      row.dataset.group = (item && item.group) || "";
       const note = row.querySelector(".mb-note");
       note.addEventListener("input", () => note.classList.toggle("has-note", note.value.trim() !== ""));
       markDestination(row);
@@ -282,12 +283,13 @@ App.mealBlock = {
         const name = row.querySelector(".mb-ing").value.trim();
         row.remove();
         ensureBlankRow();
+        App.paintGroups(rowsWrap);
         markDirty();
         commit();
         if (name && parent) App.undoToast(`${name} removed`, async () => {
           row.style.transform = ""; row.style.opacity = "";
           parent.insertBefore(row, next && next.parentNode === parent ? next : null);
-          ensureBlankRow(); markDirty();
+          ensureBlankRow(); App.paintGroups(rowsWrap); markDirty();
           await commit();
           host.reloadWeek();      // the screen may have been redrawn since: draw the day again from what was just saved
         });
@@ -386,7 +388,12 @@ App.mealBlock = {
       const last = rows[rows.length - 1];
       const keep = focused && rowIsBlank(focused) ? focused : (last && rowIsBlank(last) ? last : null);
       rows.forEach(r => { if (r !== keep && rowIsBlank(r)) r.remove(); });
-      if (!keep) rowsWrap.appendChild(makeRow(null));
+      if (!keep) {
+        const blank = makeRow(null);
+        if (last) blank.dataset.group = last.dataset.group || "";      // typed under a part: stays in that part
+        rowsWrap.appendChild(blank);
+      }
+      App.paintGroups(rowsWrap);
     };
     rowsWrap.addEventListener("focusout", () => setTimeout(ensureBlankRow, 0));
 
@@ -419,10 +426,11 @@ App.mealBlock = {
     const drawRows = (list) => {
       rowsWrap.innerHTML = "";
       const all = list || [];
-      const ordered = all.filter(i => !isSeasoning(i)).concat(all.filter(isSeasoning));
+      const parts = all.some(i => i.group);       // a recipe in parts keeps its own order: the parts ARE the structure
+      const ordered = parts ? all : all.filter(i => !isSeasoning(i)).concat(all.filter(isSeasoning));
       ordered.forEach(item => {
         const row = makeRow(item);
-        if (isSeasoning(item) && !isSeasoning(ordered[ordered.indexOf(item) - 1])) row.classList.add("seasoning-first");
+        if (!parts && isSeasoning(item) && !isSeasoning(ordered[ordered.indexOf(item) - 1])) row.classList.add("seasoning-first");
         rowsWrap.appendChild(row);
       });
       ensureBlankRow();
@@ -903,7 +911,7 @@ App.mealBlock = {
         const known = ingredientByName(r.name);
         const unit = _mbUnit(amt, known);
         const ingredient_id = await App.resolveIngredientId(r.name, unit, host.ingredients);
-        rows.push({ ingredient_id, qty: amt ? amt.qty : 0, unit, note: r.note });
+        rows.push({ ingredient_id, qty: amt ? amt.qty : 0, unit, note: r.note, group: r.el.dataset.group || "" });
       }
 
       let recipe = recipeByName(name);
@@ -934,7 +942,7 @@ App.mealBlock = {
 
       let ingredient_overrides = null;
       if (!ownRecipe) {
-        const base = (recipe.ingredients || []).map(i => ({ ingredient_id: i.ingredient_id, qty: i.qty, unit: i.unit, note: i.note || "" }));
+        const base = (recipe.ingredients || []).map(i => ({ ingredient_id: i.ingredient_id, qty: i.qty, unit: i.unit, note: i.note || "", group: i.group || "" }));
         if (JSON.stringify(rows) !== JSON.stringify(base)) ingredient_overrides = rows;
       }
 

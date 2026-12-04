@@ -53,6 +53,8 @@ PRESERVED_MARKERS = {
     "powder", "powdered", "paste", "puree", "sauce", "juice", "concentrate",
     "extract", "oil", "vinegar", "syrup", "flour", "ground", "roasted",
     "smoked", "cured", "instant", "boxed", "bottled", "packet", "mix",
+    # shelf things the word "pepper"/"tomato"/"pumpkin" would otherwise send to the market
+    "salt", "flakes", "peppercorn", "peppercorns", "seed", "seeds", "crushed", "purée", "cayenne", "paprika",
 }
 
 # Produce you buy in the aisle, all year, from the same shop as everything
@@ -123,12 +125,14 @@ def learned(name: str) -> str | None:
 
 
 def _words(name: str) -> set[str]:
-    return {w for w in re.split(r"[^a-z]+", (name or "").lower()) if w}
+    return {w for w in re.split(r"[^a-zà-ÿ]+", (name or "").lower()) if w}
 
 
 def looks_fresh(name: str) -> bool:
     """Fresh produce by name alone, for ingredients with no USDA category."""
     lowered = (name or "").lower()
+    if any(phrase in lowered for phrase in ("black pepper", "white pepper")):
+        return False                                   # the spice, not a bell pepper
     if any(phrase in lowered for phrase in ("sweet potato", "green bean")):
         return True
     return bool(_words(name) & _FRESH_WORDS)

@@ -1,0 +1,309 @@
+"""A photo taken beside the Pantry search -> a store receipt or a shelf, as rows to tick.
+
+Storm 2026-12-03: "add to meal planner a receipt scanner that auto adds them to the right pantry, fridge,
+freezer; also saves the receipts somewhere" and "next to the search bar should be a camera for scanning
+the bar codes and receipts and items". His call: rows to tick first.
+
+The split (code vs AI): ONE model call. It says which of the two it is looking at; for a receipt it
+copies each line as printed and says what food that abbreviation means, how many, the size, the price,
+whether it is food at all and whether it is sold frozen. Code does the rest: drops what isn't food,
+builds the amount in the Pantry's words, ties names to the catalog on an exact match, picks the place,
+and keeps the same purchase from being counted twice (a receipt scanned again; a line already ticked
+off the grocery list, which the stock replay counts by itself).
+
+The photo and what was read are saved in the Receipts app (~/receipts on jorm). Nothing is added to the
+Pantry here -- the rows go back to be ticked, and `apply` runs on the ticked ones.
+"""
+from __future__ import annotations
+
+import base64
+import datetime
+import hashlib
+import json
+import os
+import re
+import time
+from pathlib import Path
+from typing import Optional
+
+from . import aisles, canon, forms, groceries, ingredients, pantry_scan, stock, store
+
+RECEIPTS_URL = os.environ.get("RECEIPTS_URL", "https://jorm.tail74ab32.ts.net:10000").rstrip("/")
+QUEUE = Path(os.environ.get("MEALPLANNER_RECEIPT_QUEUE", str(Path.home() / ".cache" / "mealplanner-receipts-queue")))
+TICK_DAYS = 4                   # a row ticked this close to the receipt's date is that same purchase
+
+PROMPT = """\
+Look at this photo. It is EITHER a paper store receipt (or a screenshot of one), OR food in a home kitchen. \
+Reply with ONLY one JSON object, no prose and no code fence.
+
+IF IT IS A RECEIPT, reply:
+{{"kind": "receipt", "store": "store name" | null, "date": "YYYY-MM-DD" | null, "total": 0.00 | null, \
+"items": [{{"printed": "the line exactly as printed", "name": "...", "brand": "..." | null, "count": 1, \
+"size": "15 oz" | null, "unit": "can" | "jar" | "bag" | "box" | "bottle" | "carton" | "package" | "tub" | "bunch" | \
+"head" | "each" | null, "price": 0.00 | null, "food": true, "frozen": false, "where": "fridge" | "pantry" | "freezer"}}]}}
+- One entry per purchased line, top to bottom. NOT subtotal, tax, total, payment, change, savings, coupons \
+or loyalty lines.
+- "name": what that abbreviated line IS, as written on a grocery list, without the brand \
+("GOYA BLK BN 15Z" = "black beans", "KRO 2% MLK GAL" = "milk"). If one of these names already kept is the \
+same food, copy it exactly: {known}
+- "count": how many were bought ("3 @ 0.99" = 3). A weighed line ("2.31 lb @ 0.59/lb") is count 1 with \
+"size": "2.31 lb".
+- "size": the amount ONE holds, only if the line says it ("15Z" = "15 oz", "GAL" = "128 fl oz", "DOZ" = count 12, \
+unit "each"); else null. Never guess a size.
+- "food": false for anything that is not food or drink (paper towels, soap, bags, bag fees, medicine).
+- "frozen": true only if it is sold frozen. "where": where it is normally kept at home.
+
+IF IT IS FOOD IN A KITCHEN, add "kind": "shelf" to the object described here:
+{shelf}
+"""
+
+FROZEN = re.compile(r"\bfrozen\b|\bice ?cream\b|\bpopsicles?\b|\bsorbet\b|\bgelato\b|\bfroyo\b", re.I)
+PLACES = pantry_scan.PLACES
+
+
+def prompt(where: Optional[str]) -> str:
+    place = {"fridge": " (the fridge)", "pantry": " (a dry pantry shelf)", "freezer": " (the freezer)"}.get(where, "")
+    known = ", ".join(f'"{n}"' for n in pantry_scan._known_names()) or "(none yet)"
+    return PROMPT.format(known=known, shelf=pantry_scan.PROMPT.format(place=place, known="the list above"))
+
+
+def _money(v) -> Optional[float]:
+    try:
+        return round(float(str(v).replace("$", "").replace(",", "")), 2)
+    except (TypeError, ValueError):
+        return None
+
+
+def _date(v) -> Optional[str]:
+    try:
+        d = datetime.date.fromisoformat(str(v)[:10])
+    except ValueError:
+        return None
+    today = datetime.date.today()
+    return d.isoformat() if today - datetime.timedelta(days=3 * 365) <= d <= today + datetime.timedelta(days=1) else None
+
+
+def _clean(text) -> str:
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def _catalog() -> dict[str, dict]:
+    by: dict[str, dict] = {}
+    for ing in ingredients.list_ingredients():
+        by.setdefault(pantry_scan._key(ing["name"]), ing)
+    return by
+
+
+def match(name: str, catalog: dict[str, dict]) -> Optional[dict]:
+    """The catalog's ingredient for a name, on an exact match of it or of its one canonical spelling."""
+    for n in (name, canon.canon(name), forms.same_food(name)):
+        if n and pantry_scan._key(n) in catalog:
+            return catalog[pantry_scan._key(n)]
+    return None
+
+
+def place(name: str, ing: Optional[dict], frozen: bool, model_says: Optional[str]) -> str:
+    if frozen or FROZEN.search(name) or (ing or {}).get("bought_to") == "freezer":
+        return "freezer"
+    if ing:
+        return stock.storage(ing)
+    new = {"name": name, "category": canon.category_for(name) or "other"}
+    known = (new["category"] != "other" or re.search(stock.FRIDGE_NAMES, name.lower())
+             or any(re.search(p, name.lower()) for p, _, _ in stock.KEEPS))
+    if not known and model_says in ("fridge", "pantry"):     # code has no opinion about this one
+        return model_says
+    return stock.storage(new)
+
+
+PRINTED = [(re.compile(p, re.I), f) for p, f in [
+    (r"\b(?:HALF|1/2) ?GAL\b", lambda m: "64 fl oz"),
+    (r"\bGAL(?:LON)?\b", lambda m: "128 fl oz"),
+    (r"\b(\d+(?:\.\d+)?) ?(?:OZ|Z)\b", lambda m: f"{m.group(1)} oz"),
+    (r"\b(\d+(?:\.\d+)?) ?LBS?\b", lambda m: f"{m.group(1)} lb"),
+    (r"\b(?:QT|QUART)\b", lambda m: "32 fl oz"),
+]]
+
+
+def printed_size(line: str) -> Optional[str]:
+    """The size a receipt line spells out, for when the model left it off ("KRO 2% MLK GAL")."""
+    for rx, size in PRINTED:
+        m = rx.search(line or "")
+        if m:
+            return size(m)
+    return None
+
+
+def _qty(item: dict, ing: Optional[dict]) -> str:
+    """The amount in the Pantry's words. No size read: the one printed on the line, else the usual pack."""
+    if not pantry_scan._size(item.get("size")) and printed_size(_clean(item.get("printed"))):
+        item = {**item, "size": printed_size(_clean(item.get("printed")))}
+    q = pantry_scan.qty_text(item)
+    pack = ((ing or {}).get("pack_size") or {}).get("text")
+    if pack and not pantry_scan._size(item.get("size")) and re.fullmatch(r"[\d.]+", q) \
+            and str(item.get("unit") or "").lower() != "each":
+        return pack if float(q) == 1 else f"{q} x {pack}"
+    return q
+
+
+def rows(data: dict) -> list[dict]:
+    """The model's receipt lines -> rows: food only, one per food, an amount and a place each."""
+    catalog = _catalog()
+    out: dict[str, dict] = {}
+    for item in data.get("items") or []:
+        if not isinstance(item, dict) or item.get("food") is False:
+            continue
+        name = _clean(item.get("name"))
+        brand = _clean(item.get("brand"))
+        if brand and name.lower().startswith(brand.lower() + " "):
+            name = name[len(brand) + 1:]
+        if not name or len(name) > 60:
+            continue
+        ing = match(name, catalog)
+        name = ing["name"] if ing else canon.canon(name)
+        at = place(name, ing, item.get("frozen") is True, item.get("where"))
+        row = {"name": name, "ingredient_id": ing["id"] if ing else None, "qty": _qty(item, ing),
+               "where": at, "estimated": False, "printed": _clean(item.get("printed"))[:60],
+               "price": _money(item.get("price"))}
+        k = (ing["id"] if ing else pantry_scan._key(name)) + ("/f" if at == "freezer" else "")
+        if k in out:
+            prev = out[k]
+            both = _sum(prev["qty"], row["qty"])
+            if both:
+                prev["qty"] = both
+                if row["price"] is not None:
+                    prev["price"] = round((prev["price"] or 0) + row["price"], 2)
+                continue
+            while k in out:
+                k += "+"
+        out[k] = row
+    return list(out.values())
+
+
+def _sum(a: str, b: str) -> Optional[str]:
+    """The same line twice: "1" + "1" = "2", "15 oz" + "2 x 15 oz" = "3 x 15 oz"; else None."""
+    def split(q):
+        m = re.fullmatch(r"(?:([\d.]+) x )?([\d.]+ [a-z ]+)", q)
+        if m and stock.size_g(m.group(2)):
+            return float(m.group(1) or 1), m.group(2)
+        return (float(q), "") if re.fullmatch(r"[\d.]+", q) else None
+    x, y = split(a), split(b)
+    if not x or not y or x[1] != y[1]:
+        return None
+    n = pantry_scan._fmt(x[0] + y[0])
+    return f"{n} x {x[1]}" if x[1] else n
+
+
+# ── the grocery list ─────────────────────────────────────────────────────
+
+def _near(ms, date: Optional[str]) -> bool:
+    day = datetime.date.fromisoformat(date) if date else datetime.date.today()
+    if not ms:
+        return False
+    return abs((datetime.date.fromtimestamp(ms / 1000) - day).days) <= TICK_DAYS
+
+
+def mark_list(found: list[dict], week: str, date: Optional[str]) -> None:
+    """`ticked`: already ticked off as bought around then -- the stock replay counts it, so it comes
+    unticked here. `on_list`: still to buy -- adding it covers the row."""
+    weeks = groceries._load()["weeks"]
+    prev = (datetime.date.fromisoformat(week) - datetime.timedelta(days=7)).isoformat()
+    ticked = {i for w in (prev, week) for i, s in weeks.get(w, {}).get("items", {}).items()
+              if s.get("checked") and _near(s.get("checked_at"), date)}
+    listed = {i["ingredient_id"] for i in groceries.get_week_groceries(week, with_prices=False)
+              if not i["checked"] and not i["covered"]}
+    for r in found:
+        r["ticked"] = r["ingredient_id"] in ticked
+        r["on_list"] = not r["ticked"] and r["ingredient_id"] in listed
+        r["on"] = not r["ticked"]
+
+
+# ── a receipt seen before ────────────────────────────────────────────────
+
+def receipt_key(shop: str, date: Optional[str], total: Optional[float], image_sha: str) -> str:
+    if shop and date and total is not None:
+        return hashlib.sha1(f"{pantry_scan._key(shop)}|{date}|{total:.2f}".encode()).hexdigest()
+    return image_sha                      # not enough read off it: only the very same photo counts
+
+
+def added_on(key: str) -> Optional[str]:
+    for r in store.load(stock.STOCK_FILE, {"corrections": []}).get("receipts", []):
+        if r["key"] == key:
+            return datetime.date.fromtimestamp(r["at"]).isoformat()
+    return None
+
+
+def remember(key: str) -> None:
+    data = store.load(stock.STOCK_FILE, {"corrections": []})
+    seen = [r for r in data.get("receipts", []) if r["key"] != key]
+    data["receipts"] = (seen + [{"key": key, "at": time.time()}])[-500:]
+    store.save(stock.STOCK_FILE, data)
+
+
+# ── saving it ────────────────────────────────────────────────────────────
+
+def _post(body: dict) -> int:
+    import urllib.request
+    req = urllib.request.Request(RECEIPTS_URL + "/api/receipt-parsed", json.dumps(body).encode(),
+                                 {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return int(json.load(r)["id"])
+
+
+def save(image: bytes, data: dict) -> Optional[int]:
+    """Into the Receipts app (every line, food or not). Unreachable: queued here and sent with the next one."""
+    body = {"jpeg_b64": base64.b64encode(image).decode(), "company": _clean(data.get("store")) or None,
+            "date": _date(data.get("date")), "total": _money(data.get("total")),
+            "items": [{"name": _clean(i.get("name") or i.get("printed")), "qty": i.get("count"),
+                       "price": _money(i.get("price"))}
+                      for i in data.get("items") or [] if isinstance(i, dict) and (i.get("name") or i.get("printed"))]}
+    _flush()
+    try:
+        return _post(body)
+    except Exception:                      # noqa: BLE001 - the Pantry rows must not depend on it
+        QUEUE.mkdir(parents=True, exist_ok=True)
+        (QUEUE / f"{hashlib.sha1(image).hexdigest()}.json").write_text(json.dumps(body))
+        return None
+
+
+def _flush() -> None:
+    for f in sorted(QUEUE.glob("*.json")) if QUEUE.exists() else []:
+        try:
+            _post(json.loads(f.read_text()))
+        except Exception:                  # noqa: BLE001 - still down: next time
+            return
+        f.unlink(missing_ok=True)
+
+
+# ── the scan ─────────────────────────────────────────────────────────────
+
+def scan(image: bytes, where: Optional[str] = None, mime: str = "image/jpeg", week: Optional[str] = None) -> dict:
+    """{kind: "shelf", where, items} or {kind: "receipt", where: None, items, receipt: {...}}."""
+    where = where if where in PLACES else None
+    data = pantry_scan._json(pantry_scan._ask(image, prompt(where), mime))
+    if data is None:
+        raise RuntimeError("the model's answer wasn't readable")
+    if data.get("kind") != "receipt":
+        seen = data.get("where") if data.get("where") in PLACES else None
+        return {"kind": "shelf", "where": where or seen, "items": pantry_scan.rows(data, where)}
+    shop, date, total = _clean(data.get("store"))[:60], _date(data.get("date")), _money(data.get("total"))
+    found = rows(data)
+    week = week or groceries.list_week()
+    mark_list(found, week, date)
+    key = receipt_key(shop, date, total, hashlib.sha1(image).hexdigest())
+    before = added_on(key)
+    if before:
+        for r in found:
+            r["on"] = False
+    return {"kind": "receipt", "where": None, "items": found,
+            "receipt": {"store": shop or None, "date": date, "total": total, "key": key, "added_on": before,
+                        "id": save(image, data), "url": RECEIPTS_URL}}
+
+
+def bought(week: str, ingredient_id: str) -> None:
+    """A row from a receipt went into the Pantry: a hand-added list row for it is done with. (A row the
+    meals put there is covered by what's now on hand, and still asks for any shortfall.)"""
+    data = groceries._load()
+    extras = data["weeks"].get(week, {}).get("extra_items", {})
+    if ingredient_id in extras and not data["weeks"][week].get("items", {}).get(ingredient_id, {}).get("checked"):
+        extras.pop(ingredient_id)
+        groceries._save(data)

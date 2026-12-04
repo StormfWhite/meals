@@ -498,7 +498,6 @@ button.mb-tag:hover { color: var(--good); border-color: var(--good); }
 .gp-stock-head { width: 100%; text-align: left; padding: 0; cursor: pointer; }
 .gp-stock-headrow { display: flex; align-items: center; gap: 4px; }
 .gp-stock-headrow .gp-stock-head { flex: 1; min-width: 0; }
-.gp-stock-headrow .gp-stock-cam { flex: none; }
 .gp-stock-head .gp-count .warn { color: var(--warn); }
 .gp-stock-chev { display: inline-flex; color: var(--text-dim); transition: transform .15s; }
 .gp-stock-chev svg { width: 13px; height: 13px; }
@@ -964,8 +963,35 @@ button.mb-tag { cursor: pointer; font: inherit; font-size: 10px; }
   .bk-rows .mb-stat { min-width: 0; }
 }
 
-/* Pantry photo (pantry_scan.py): what it found, checked before it goes in */
-.gp-stock-cam { cursor: pointer; }
+/* a photo (pantry_scan.py, receipt_scan.py): what it found, checked before it goes in */
+.gp-scan-head .field-label { min-width: 0; flex-wrap: wrap; row-gap: 0; }
+.gp-scan-seen { font-size: 10.5px; color: var(--warn); white-space: nowrap; }
+.gp-scan-saved { display: inline-flex; align-items: center; justify-content: center; color: var(--accent); }
+.gp-scan-saved svg, .gp-scan-mark svg { width: 13px; height: 13px; }
+.gp-scan-mark { display: inline-flex; flex: none; color: var(--text-dim); }
+.gp-scan-mark.on-list { color: var(--accent); }
+
+/* the foot of the Pantry: search, and the one camera beside it */
+.gp-stock-search { position: sticky; bottom: 0; z-index: 3; display: flex; align-items: center; gap: 4px; padding: 5px 0; background: var(--panel); }
+.gp-stock-qbox { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2); }
+.gp-stock-qbox svg { width: 13px; height: 13px; flex: none; color: var(--text-dim); }
+.gp-stock-q { flex: 1; min-width: 0; border: 0; background: none; font: inherit; font-size: 12px; color: inherit; padding: 6px 0; outline: none; }
+.gp-stock-qbox:focus-within { border-color: var(--accent); }
+.gp-stock-qadd { flex: none; visibility: hidden; }
+.gp-stock-qadd.show { visibility: visible; color: var(--accent); }
+.gp-stock-camera { flex: none; width: 30px; height: 30px; color: var(--accent); }
+.gp-stock-camera svg { width: 18px; height: 18px; }
+#gp-stock-rows [hidden] { display: none !important; }
+/* a review row's place button sits in the row, after the mark -- not floated over the amount like a list row's × */
+.list-panel .gp-row.gp-scan-row > .icon-btn.gp-scan-at { position: static; transform: none; right: auto; margin: 0; flex: none; }
+.gp-scan:not([hidden]) ~ .gp-stock-search { position: static; }   /* never over the shutter or the rows being checked */
+
+.gp-bar-shoot { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px; padding: 2px 0 4px; }
+.gp-bar-pick { justify-self: end; cursor: pointer; width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; }
+.gp-bar-pick svg { width: 17px; height: 17px; }
+.gp-bar-shutter { display: inline-flex; align-items: center; gap: 8px; padding: 4px 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: inherit; cursor: pointer; }
+.gp-bar-shutter svg { width: 15px; height: 15px; color: var(--text-dim); }
+.gp-bar-shutter span { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--panel), 0 0 0 3.5px var(--accent); }
 .gp-scan { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; padding: 6px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2); }
 .gp-scan[hidden] { display: none; }
 .gp-scan-wait { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-dim); padding: 4px; }
@@ -1001,7 +1027,6 @@ button.mb-tag { cursor: pointer; font: inherit; font-size: 10px; }
 .gp-else-item { color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .gp-else-note { color: var(--text-dim); }
 
-.gp-stock-bar { flex: none; }
 .gp-bar-video { width: 100%; max-height: 180px; border-radius: 8px; background: #120e0b; object-fit: cover; }
 .gp-bar-code { width: 100%; margin-top: 4px; }
 .gp-bar-out { font-size: 11px; padding: 3px 0; }
@@ -1161,6 +1186,14 @@ button.mb-tag { cursor: pointer; font: inherit; font-size: 10px; }
   color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .bk-editing span { flex: 1; }
 
+/* a recipe in parts ("Cashew cheese" / the squash): the first line of a part carries its name, dim and small,
+ * drawn from data-group so the row stays a single line of inputs (App.paintGroups) */
+.mb-row.group-first, .rf-ing-row.group-first { flex-wrap: wrap; }
+.mb-row.group-first::before, .rf-ing-row.group-first::before {
+  content: attr(data-group); flex: 0 0 100%; margin-top: 5px;
+  font-size: 9.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim);
+  display: flex; align-items: center; gap: 6px;
+}
 /* seasonings sit after the ingredients, set off by a hairline */
 .mb-row.seasoning-first { border-top: 1px solid var(--border); margin-top: 2px; padding-top: 1px; }
 
@@ -1264,3 +1297,8 @@ button.mb-tag { cursor: pointer; font: inherit; font-size: 10px; }
 .dg-pair.open .dg-pair-detail { display: block; }
 
 .np-unk { margin-top: 6px; font-size: 9.5px; color: var(--text-dim); opacity: .6; text-align: right; }
+
+/* recipe list: a small heading per kind of dish */
+.rc-type { display: flex; align-items: center; gap: 6px; margin: 10px 2px 0; font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); }
+.rc-type:first-child { margin-top: 0; }
+.rc-type b { font-weight: 500; opacity: .6; }
