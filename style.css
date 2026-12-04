@@ -1027,7 +1027,7 @@ button.mb-tag { cursor: pointer; font: inherit; font-size: 10px; }
 .gp-else-item { color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .gp-else-note { color: var(--text-dim); }
 
-.gp-bar-video { width: 100%; max-height: 180px; border-radius: 8px; background: #120e0b; object-fit: cover; }
+.gp-bar-video { width: 100%; border-radius: 8px; background: #120e0b; object-fit: cover; }
 .gp-bar-code { width: 100%; margin-top: 4px; }
 .gp-bar-out { font-size: 11px; padding: 3px 0; }
 
@@ -1155,10 +1155,11 @@ button.mb-tag { cursor: pointer; font: inherit; font-size: 10px; }
 .gp-bar-where { display: inline-flex; gap: 0; }
 .gp-bar-where .icon-btn { opacity: .55; }
 .gp-bar-where .icon-btn.on { opacity: 1; }
-.gp-bar-view { position: relative; margin: 4px 0; border-radius: 10px; overflow: hidden; background: #120e0b; aspect-ratio: 16 / 9; max-height: 34vh; width: 100%; }
+.gp-bar-view { position: relative; margin: 4px 0; border-radius: 10px; overflow: hidden; background: #120e0b; aspect-ratio: 4 / 5; max-height: 44vh; width: 100%; }   /* tall enough to frame a receipt */
 .gp-bar-view video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .gp-bar-frame { position: absolute; left: 12%; right: 12%; top: 26%; bottom: 26%; border: 2px solid rgba(255,255,255,.75); border-radius: 10px;
   box-shadow: 0 0 0 9999px rgba(0,0,0,.28); pointer-events: none; transition: border-color .12s; }
+.gp-bar-view.held .gp-bar-frame { border-color: var(--accent); top: 6%; bottom: 6%; }
 .gp-bar-view.hit .gp-bar-frame { border-color: var(--good, #3ecf8e); animation: gp-hit .35s ease-out; }
 @keyframes gp-hit { 0% { transform: scale(1.04); } 100% { transform: scale(1); } }
 .gp-bar-msg { position: absolute; inset: auto 0 8px 0; text-align: center; font-size: 11.5px; color: #e6d2b5; }

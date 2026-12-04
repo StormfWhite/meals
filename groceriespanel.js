@@ -54,6 +54,56 @@ const GP_BARCODE = '<path d="M4 5v14M7 5v14M11 5v14M14 5v14M18 5v14M20 5v14"/>';
 const GP_SEARCH = '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>';
 const GP_PICTURE = '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 19 5-5 4 4 3-3 4 4"/>';
 const GP_RECEIPT = '<path d="M5 3h14v18l-2.5-1.5L14 21l-2-1.5L10 21l-2.5-1.5L5 21Z"/><path d="M8.5 8h7M8.5 12h7M8.5 16h4"/>';
+/* One small camera frame -> is a receipt in front of it, and how crisp is it? Code only (the model reads the
+ * picture once it's taken). A receipt = a tall-enough patch of pale paper with many separate lines of print;
+ * a barcode, a shelf or a blank wall has no such lines. `sharp` = edge energy against contrast: the higher,
+ * the better focused, so frames of the same receipt can be ranked. */
+function _gpReceiptLook(rgba, w, h) {
+  const g = new Uint8Array(w * h), pale = new Uint8Array(w * h);
+  const hist = new Uint32Array(256);
+  for (let i = 0, p = 0; i < g.length; i++, p += 4) {
+    const r = rgba[p], gr = rgba[p + 1], b = rgba[p + 2];
+    g[i] = (r * 3 + gr * 6 + b) / 10; hist[g[i]]++;
+  }
+  let top = 255, seen = 0;                       // the paper's level: the 90th percentile, whatever the lighting
+  while (top > 0 && (seen += hist[top]) < g.length * 0.1) top--;
+  const cut = Math.max(90, top * 0.72);
+  for (let i = 0, p = 0; i < g.length; i++, p += 4) {
+    const r = rgba[p], gr = rgba[p + 1], b = rgba[p + 2];
+    pale[i] = g[i] >= cut && Math.max(r, gr, b) - Math.min(r, gr, b) < 70 ? 1 : 0;
+  }
+  const span = (n, ok) => {                      // the longest unbroken run of i in [0,n) that passes
+    let best = [0, 0], from = -1;
+    for (let i = 0; i <= n; i++) {
+      if (i < n && ok(i)) { if (from < 0) from = i; }
+      else if (from >= 0) { if (i - from > best[1] - best[0]) best = [from, i]; from = -1; }
+    }
+    return best;
+  };
+  const [x0, x1] = span(w, x => { let n = 0; for (let y = 0; y < h; y++) n += pale[y * w + x]; return n > h * 0.35; });
+  const no = { receipt: false, sharp: 0, lines: 0, g };
+  if (x1 - x0 < w * 0.25) return no;
+  const [y0, y1] = span(h, y => { let n = 0; for (let x = x0; x < x1; x++) n += pale[y * w + x]; return n > (x1 - x0) * 0.4; });
+  if (y1 - y0 < h * 0.35) return no;
+  const ix0 = x0 + Math.round((x1 - x0) * 0.04), ix1 = x1 - Math.round((x1 - x0) * 0.04);
+  let lines = 0, inLine = false, paper = 0, n = 0, sum = 0, sq = 0, lap = 0;
+  for (let y = y0; y < y1; y++) {
+    let ink = 0;
+    for (let x = ix0; x < ix1; x++) { const v = g[y * w + x]; if (v < cut * 0.85) ink++; else paper++; }
+    const f = ink / (ix1 - ix0);
+    if (!inLine && f > 0.05 && f < 0.7) { inLine = true; lines++; } else if (inLine && f < 0.02) inLine = false;
+  }
+  for (let y = Math.max(1, y0); y < Math.min(h - 1, y1); y++)
+    for (let x = Math.max(1, ix0); x < Math.min(w - 1, ix1); x++) {
+      const i = y * w + x, v = g[i], l = 4 * v - g[i - 1] - g[i + 1] - g[i - w] - g[i + w];
+      n++; sum += v; sq += v * v; lap += l * l;
+    }
+  const variance = n ? sq / n - (sum / n) ** 2 : 0;
+  const sharp = variance > 25 ? lap / n / variance : 0;
+  return { receipt: lines >= 7 && paper > (y1 - y0) * (ix1 - ix0) * 0.65, sharp, lines, g };
+}
+const GP_SHARP_MIN = 0.8;        // below this the print is mush: keep waiting for focus
+
 const GP_WARN = '<path d="M12 3 2 20h20Z"/><path d="M12 10v4M12 17h.01"/>';
 const GP_USUAL = '<path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/>';
 const gpPhone = () => window.matchMedia("(max-width: 760px)").matches;
@@ -705,6 +755,57 @@ App.groceriesPanel = {
       this._readPhoto(image);
     };
     box.querySelector(".gp-bar-shutter").addEventListener("click", shoot);
+
+    /* A receipt takes itself, as a barcode does: once one is in view and held still, the frames of the next
+     * second are ranked by focus and the crispest is kept; the camera's full still is used instead when it is
+     * just as crisp. Never while a barcode was just read, or a tape line still wants an answer. */
+    const small = document.createElement("canvas"), sx = small.getContext("2d", { willReadFrequently: true });
+    const grab = (source, sw, sh) => {                       // -> what _gpReceiptLook sees in it
+      const k = 400 / Math.max(sw, sh);
+      small.width = Math.round(sw * k); small.height = Math.round(sh * k);
+      sx.drawImage(source, 0, 0, small.width, small.height);
+      return _gpReceiptLook(sx.getImageData(0, 0, small.width, small.height).data, small.width, small.height);
+    };
+    let before = null, since = 0, best = null, taking = false;
+    const drop = () => { since = 0; best = null; view.classList.remove("held"); if (stream) msg.hidden = true; };
+    const take_ = async () => {
+      taking = true; beep();
+      let image = best.frame.toDataURL("image/jpeg", 0.92);
+      try {
+        const blob = await new ImageCapture(stream.getVideoTracks()[0]).takePhoto();
+        const bmp = await createImageBitmap(blob);
+        const still = grab(bmp, bmp.width, bmp.height);
+        if (still.receipt && still.sharp >= best.sharp * 0.9) image = await App.shrinkPhoto(blob, 2200);
+      } catch (e) { /* no full still here: the best frame is it */ }
+      if (!live) return;                                     // closed meanwhile
+      close();
+      this._readPhoto(image);
+    };
+    const watch = setInterval(() => {
+      if (!live) { clearInterval(watch); return; }
+      if (taking || !scanning || !stream || !video.videoWidth || document.hidden) return;
+      if (Date.now() - lastDetectAt < 2500 || tape.querySelector(".pending, .nope")) { drop(); return; }
+      const look = grab(video, video.videoWidth, video.videoHeight);
+      let moved = 255;
+      if (before && before.length === look.g.length) {
+        let d = 0, n = 0;
+        for (let i = 0; i < look.g.length; i += 7) { d += Math.abs(look.g[i] - before[i]); n++; }
+        moved = d / n;
+      }
+      before = look.g;
+      if (!look.receipt || moved > 14) { drop(); return; }
+      const now = Date.now();
+      if (!since) since = now;
+      view.classList.add("held"); msg.hidden = false; msg.textContent = "Receipt — hold still…";
+      if (look.sharp >= GP_SHARP_MIN && (!best || look.sharp > best.sharp)) {
+        const frame = document.createElement("canvas");
+        frame.width = video.videoWidth; frame.height = video.videoHeight;
+        frame.getContext("2d").drawImage(video, 0, 0);
+        best = { sharp: look.sharp, frame };
+      }
+      // a second of it, taken while it's still at (nearly) its crispest; focus that keeps hunting: after 3 s
+      if (best && now - since >= 1100 && (look.sharp >= best.sharp * 0.92 || now - since >= 3000)) take_();
+    }, 170);
 
     let ctx = null;                        // one shared audio context: a beep must not wait on creating one
     const beep = () => {
