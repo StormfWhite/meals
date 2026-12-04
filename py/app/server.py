@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse, FileResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from mealplanner import (barcodes, watch, inbox_import, bangers, aisles, batches, board, bulk, canon, config, fdc, gaps, groceries, household, ingredients,
+from mealplanner import (barcodes, lessons, watch, inbox_import, bangers, aisles, batches, board, bulk, canon, config, fdc, gaps, groceries, household, ingredients,
                          catalog, learning, nutrition, pantry_scan, places, prices, receipt_scan, recipe_import, recipes, routines,
                          stats, sides, stock,
                          suggest)
@@ -1528,7 +1528,7 @@ def scan_stock(week: str, body: StockScanBody):
     if out["kind"] == "receipt":
         for row in out["items"]:
             # a line with no size and nothing remembered: how big one usually is (the store's product)
-            if re.fullmatch(r"\d{1,2}", row["qty"]):
+            if re.fullmatch(r"\d{1,2}", row["qty"]) and not row.get("learned"):
                 ing = ingredients.get(row["ingredient_id"]) if row["ingredient_id"] else None
                 if not (ing and nutrition.count_grams(ing)):
                     try:
@@ -1538,6 +1538,16 @@ def scan_stock(week: str, body: StockScanBody):
                     except HTTPException:
                         pass
     return out
+
+
+class LessonsBody(BaseModel):
+    changes: list[dict]
+
+
+@app.post("/api/scan-lessons")
+def scan_lessons(body: LessonsBody):
+    """What was changed on a scan's rows before they were approved (lessons.py)."""
+    return {"learned": lessons.learn(body.changes)}
 
 
 class ReceiptRow(BaseModel):

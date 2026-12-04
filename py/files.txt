@@ -22,6 +22,7 @@ mealplanner/ingredients.py
 mealplanner/__init__.py
 mealplanner/label.py
 mealplanner/learning.py
+mealplanner/lessons.py
 mealplanner/nutrition.py
 mealplanner/pairings.py
 mealplanner/pantry_scan.py

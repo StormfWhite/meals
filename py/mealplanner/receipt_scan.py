@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import aisles, canon, forms, groceries, ingredients, pantry_scan, stock, store
+from . import aisles, canon, forms, groceries, ingredients, lessons, pantry_scan, stock, store
 
 RECEIPTS_URL = os.environ.get("RECEIPTS_URL", "https://jorm.tail74ab32.ts.net:10000").rstrip("/")
 QUEUE = Path(os.environ.get("MEALPLANNER_RECEIPT_QUEUE", str(Path.home() / ".cache" / "mealplanner-receipts-queue")))
@@ -148,6 +148,7 @@ def _qty(item: dict, ing: Optional[dict]) -> str:
 def rows(data: dict) -> list[dict]:
     """The model's receipt lines -> rows: food only, one per food, an amount and a place each."""
     catalog = _catalog()
+    learned = lessons.all_()
     out: dict[str, dict] = {}
     for item in data.get("items") or []:
         if not isinstance(item, dict) or item.get("food") is False:
@@ -161,15 +162,23 @@ def rows(data: dict) -> list[dict]:
         ing = match(name, catalog)
         name = ing["name"] if ing else canon.canon(name)
         at = place(name, ing, item.get("frozen") is True, item.get("where"))
+        printed = _clean(item.get("printed"))[:60]
+        count = pantry_scan._num(item.get("count"), 1.0)
+        weighed = bool(lessons.WEIGHED.search(printed))
         row = {"name": name, "ingredient_id": ing["id"] if ing else None, "qty": _qty(item, ing),
-               "where": at, "estimated": False, "printed": _clean(item.get("printed"))[:60],
-               "price": _money(item.get("price"))}
+               "where": at, "estimated": False, "printed": printed,
+               "price": _money(item.get("price")), "key": lessons.line_key(printed, name),
+               "count": count, "weighed": weighed}
+        apply_lesson(row, learned, catalog)
+        name, at = row["name"], row["where"]
+        ing = next((i for i in catalog.values() if i["id"] == row["ingredient_id"]), None)
         k = (ing["id"] if ing else pantry_scan._key(name)) + ("/f" if at == "freezer" else "")
         if k in out:
             prev = out[k]
             both = _sum(prev["qty"], row["qty"])
             if both:
                 prev["qty"] = both
+                prev["count"] += row["count"]
                 if row["price"] is not None:
                     prev["price"] = round((prev["price"] or 0) + row["price"], 2)
                 continue
@@ -193,6 +202,24 @@ def _sum(a: str, b: str) -> Optional[str]:
     return f"{n} x {x[1]}" if x[1] else n
 
 
+def apply_lesson(row: dict, learned: dict, catalog: dict, picked: Optional[str] = None) -> None:
+    """What was changed on this line last time, done again. A place picked for this photo still wins."""
+    got = learned.get(row["key"])
+    if not got:
+        return
+    if got.get("name"):
+        ing = next((i for i in catalog.values() if i["id"] == got.get("ingredient_id")), None) or match(got["name"], catalog)
+        row["name"], row["ingredient_id"] = (ing["name"], ing["id"]) if ing else (got["name"], None)
+    if got.get("where") and not picked:
+        row["where"] = got["where"]
+    if got.get("one") and not row.get("weighed"):
+        row["qty"] = lessons.amount(got["one"], row.get("count") or 1)
+        row["estimated"] = False
+    if got.get("skip"):
+        row["skipped"] = True
+    row["learned"] = True
+
+
 # ── the grocery list ─────────────────────────────────────────────────────
 
 def _near(ms, date: Optional[str]) -> bool:
@@ -214,7 +241,7 @@ def mark_list(found: list[dict], week: str, date: Optional[str]) -> None:
     for r in found:
         r["ticked"] = r["ingredient_id"] in ticked
         r["on_list"] = not r["ticked"] and r["ingredient_id"] in listed
-        r["on"] = not r["ticked"]
+        r["on"] = not r["ticked"] and not r.get("skipped")
 
 
 # ── a receipt seen before ────────────────────────────────────────────────
@@ -284,7 +311,12 @@ def scan(image: bytes, where: Optional[str] = None, mime: str = "image/jpeg", we
         raise RuntimeError("the model's answer wasn't readable")
     if data.get("kind") != "receipt":
         seen = data.get("where") if data.get("where") in PLACES else None
-        return {"kind": "shelf", "where": where or seen, "items": pantry_scan.rows(data, where)}
+        items, learned, catalog = pantry_scan.rows(data, where), lessons.all_(), _catalog()
+        for r in items:
+            r["key"], r["count"] = lessons.name_key(r["name"]), 1
+            apply_lesson(r, learned, catalog, where)
+            r["on"] = not r.get("skipped")
+        return {"kind": "shelf", "where": where or seen, "items": items}
     shop, date, total = _clean(data.get("store"))[:60], _date(data.get("date")), _money(data.get("total"))
     found = rows(data)
     week = week or groceries.list_week()

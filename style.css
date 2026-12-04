@@ -964,7 +964,8 @@ button.mb-tag { cursor: pointer; font: inherit; font-size: 10px; }
 }
 
 /* a photo (pantry_scan.py, receipt_scan.py): what it found, checked before it goes in */
-.gp-scan-head .field-label { min-width: 0; flex-wrap: wrap; row-gap: 0; }
+.gp-scan-head .field-label { min-width: 0; }
+.gp-scan-head .field-label svg { flex: none; }
 .gp-scan-seen { font-size: 10.5px; color: var(--warn); white-space: nowrap; }
 .gp-scan-saved { display: inline-flex; align-items: center; justify-content: center; color: var(--accent); }
 .gp-scan-saved svg, .gp-scan-mark svg { width: 13px; height: 13px; }
@@ -1003,6 +1004,8 @@ button.mb-tag { cursor: pointer; font: inherit; font-size: 10px; }
 .gp-scan-go { display: inline-flex; align-items: center; gap: 3px; padding: 3px 10px; font-size: 12px; }
 .gp-scan-go svg { width: 13px; height: 13px; stroke-width: 2.4; }
 .gp-scan-go:disabled { opacity: .45; }
+.gp-scan-send { width: 100%; justify-content: center; margin-top: 6px; padding: 8px; font-size: 13px; }
+.gp-scan { scroll-margin-top: 8px; }
 .gp-scan-row { flex-wrap: nowrap; gap: 4px; padding: 2px; }
 .gp-scan-row.off .gp-se-name, .gp-scan-row.off .gp-se-qty { opacity: .45; }
 .gp-scan-row.failed .gp-se-qty { border-color: var(--warn); }
