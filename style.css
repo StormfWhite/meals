@@ -1307,3 +1307,18 @@ button.mb-tag { cursor: pointer; font: inherit; font-size: 10px; }
 .rc-type { display: flex; align-items: center; gap: 6px; margin: 10px 2px 0; font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); }
 .rc-type:first-child { margin-top: 0; }
 .rc-type b { font-weight: 500; opacity: .6; }
+
+/* Use first: what goes bad soonest, above everything (2026-12-13). Outlines only: the Boox shows grey fills badly. */
+.gp-usefirst { display: flex; align-items: center; gap: 5px; padding: 6px 11px; overflow-x: auto; border-bottom: 1px solid var(--border); scrollbar-width: none; flex: none; }
+.gp-usefirst[hidden] { display: none; }
+.gp-usefirst-label { display: inline-flex; align-items: center; gap: 3px; flex: none; font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--warn); }
+.gp-usefirst-label svg, .gp-usefirst-chip svg { width: 11px; height: 11px; }
+.gp-usefirst-chip { display: inline-flex; align-items: center; gap: 4px; flex: none; padding: 2px 8px; font: inherit; font-size: 11px; color: inherit; background: none; border: 1px solid var(--border); border-radius: 999px; white-space: nowrap; cursor: pointer; }
+.gp-usefirst-chip.warn { border-color: var(--warn); }
+.gp-usefirst-chip .where-fridge { color: var(--fridge); }
+.gp-usefirst-chip .where-pantry { color: var(--dry); }
+.gp-usefirst-by { font-size: 10px; color: var(--text-dim); }
+.gp-usefirst-chip.warn .gp-usefirst-by { color: var(--warn); }
+.gp-stock-row.flash { outline: 2px solid var(--warn); outline-offset: -1px; border-radius: 6px; }
+.gp-scan-early { justify-content: space-between; opacity: .75; font-size: 12px; }
+.gp-scan-why { font-size: 10.5px; color: var(--warn); }

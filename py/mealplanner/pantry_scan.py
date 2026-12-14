@@ -33,7 +33,7 @@ OLLAMA = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
 VISION_MODEL = os.environ.get("MEALPLANNER_VISION_MODEL", "qwen3-vl:8b-instruct")
 PLACES = ("fridge", "pantry", "freezer")
 UNITS = {"can", "jar", "bag", "box", "bottle", "carton", "package", "tub", "tin", "pouch", "container",
-         "bunch", "head", "block", "each", "loaf", "dozen", "stick", "bar"}
+         "bunch", "head", "block", "each", "loaf", "dozen", "stick", "bar", "packet"}
 
 PROMPT = """\
 This is a photo inside a home kitchen{place}. List every food or drink in it that someone would \
@@ -42,7 +42,7 @@ keep track of as groceries on hand.
 Reply with ONLY a JSON object, no prose and no code fence:
 {{"where": "fridge" | "pantry" | "freezer", "items": [{{"name": "...", "brand": "..." | null, "count": 1, "size": "32 oz" | null, \
 "unit": "can" | "jar" | "bag" | "box" | "bottle" | "carton" | "package" | "tub" | "bunch" | "head" | \
-"each" | null, "left": 1.0, "read": true}}]}}
+"packet" | "each" | null, "left": 1.0, "read": true}}]}}
 
 - "where": where this photo looks like it was taken (a dry shelf or cupboard is "pantry").
 - "name": the food as it would be written on a grocery list, WITHOUT the brand -- "black beans" \
@@ -92,18 +92,124 @@ def _model() -> tuple[str, int]:
     return VISION_MODEL, 16384
 
 
-def _ollama(image: bytes, prompt: str) -> str:
+SCAN_LOG = Path(os.environ.get("MEALPLANNER_SCAN_LOG", str(Path.home() / ".cache" / "mealplanner-scans.log")))
+
+
+def log_scan(**kw) -> None:
+    """One JSON line per photo read (timings, sizes, errors): the thing to read first when a scan misbehaves."""
+    try:
+        import time
+        SCAN_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with SCAN_LOG.open("a") as f:
+            f.write(json.dumps({"t": time.strftime("%Y-%m-%d %H:%M:%S"), **kw}) + "\n")
+    except OSError:
+        pass
+
+
+def shrink(image: bytes, max_px: int, paper: bool = False) -> bytes:
+    """Fewer pixels, same sharpness where it matters. `paper`: crop to a tall pale slip (a receipt) so the
+    table behind it isn't paid for in tokens. Without Pillow (the phone's browser build) the photo is as it came."""
+    try:
+        import io
+        from PIL import Image, ImageOps
+    except ImportError:
+        return image
+    try:
+        im = ImageOps.exif_transpose(Image.open(io.BytesIO(image))).convert("RGB")
+    except (OSError, ValueError):
+        return image
+    w, h = im.size
+    if paper:
+        g = im.convert("L").resize((max(1, w // 8), max(1, h // 8)))
+        px = g.load()
+        gw, gh = g.size
+        hist, seen, thr = g.histogram(), 0, 255
+        for v, n in enumerate(hist):                                 # the pale 40% of the picture
+            seen += n
+            if seen >= gw * gh * 0.6:
+                thr = v
+                break
+        thr = max(150, thr)
+        xs = [x for x in range(gw) for y in range(0, gh, 2) if px[x, y] >= thr]
+        ys = [y for y in range(gh) for x in range(0, gw, 2) if px[x, y] >= thr]
+        if xs and ys:
+            # ignore stray bright specks: the 2nd..98th percentile of the pale pixels is the slip
+            xs.sort(); ys.sort()
+            x0, x1 = xs[int(len(xs) * .02)], xs[int(len(xs) * .98)]
+            y0, y1 = ys[int(len(ys) * .02)], ys[int(len(ys) * .98)]
+            bw, bh = (x1 - x0 + 1) * 8, (y1 - y0 + 1) * 8
+            if bh >= bw * 1.2 and bw * bh <= w * h * 0.8:            # tall like a slip, and a real saving
+                m = 24
+                im = im.crop((max(0, x0 * 8 - m), max(0, y0 * 8 - m), min(w, (x1 + 1) * 8 + m), min(h, (y1 + 1) * 8 + m)))
+    if im.width * im.height > max_px:
+        k = (max_px / (im.width * im.height)) ** 0.5
+        im = im.resize((round(im.width * k), round(im.height * k)), Image.LANCZOS)
+    out = io.BytesIO()
+    im.save(out, "JPEG", quality=88)
+    return out.getvalue()
+
+
+def image_tokens(image: bytes) -> int:
+    """About what the vision model spends on this picture (one token per 32x32 px, never under 1024)."""
+    try:
+        import io
+        from PIL import Image
+        w, h = Image.open(io.BytesIO(image)).size
+        return max(1024, (w * h) // 1024)
+    except Exception:
+        return 4000
+
+
+def _ollama(image: bytes, prompt: str, num_predict: int = 2500, on_text=None) -> str:
+    import time
+    import urllib.error
     import urllib.request
     model, ctx = _model()
-    body = {"model": model, "stream": False, "format": "json", "think": False,
-            "messages": [{"role": "user", "content": prompt, "images": [base64.b64encode(image).decode()]}],
-            "options": {"temperature": 0, "num_ctx": ctx, "num_predict": 6000}}
-    req = urllib.request.Request(OLLAMA + "/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
-            return json.load(r)["message"]["content"]
-    except (OSError, ValueError, KeyError) as e:
-        raise RuntimeError(f"the photo reader didn't answer ({e})")
+    need = image_tokens(image) + int(len(prompt) / 3.2) + num_predict + 200
+    if ctx < need:                                       # a loaded-small model can't take this: ask at a size that can
+        ctx = 1 << (need - 1).bit_length()
+    t0 = time.time()
+    info = {"model": model, "ctx": ctx, "need": need, "img_tokens": image_tokens(image), "prompt_chars": len(prompt)}
+    for attempt in (1, 2):
+        body = {"model": model, "stream": bool(on_text), "format": "json", "think": False,
+                "messages": [{"role": "user", "content": prompt, "images": [base64.b64encode(image).decode()]}],
+                "options": {"temperature": 0, "num_ctx": ctx, "num_predict": num_predict}}
+        req = urllib.request.Request(OLLAMA + "/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
+                if on_text is None:
+                    ans = json.load(r)
+                else:                                    # one JSON object a line, the last with the timings
+                    text, ans = "", {}
+                    for chunk in r:
+                        ans = json.loads(chunk)
+                        if ans.get("error"):
+                            raise ValueError(ans["error"])
+                        piece = (ans.get("message") or {}).get("content") or ""
+                        text += piece
+                        if "}" in piece:
+                            on_text(text)
+                    ans["message"] = {"content": text}
+            info.update(secs=round(time.time() - t0, 1), attempt=attempt,
+                        load_s=round(ans.get("load_duration", 0) / 1e9, 1),
+                        prompt_tokens=ans.get("prompt_eval_count"), out_tokens=ans.get("eval_count"))
+            log_scan(ok=True, **info)
+            return ans["message"]["content"]
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                detail = e.read().decode("utf-8", "replace")[:200]
+            except OSError:
+                pass
+            if attempt == 1 and e.code == 400 and "context" in detail:
+                ctx *= 2                                 # it still didn't fit: once more, bigger
+                continue
+            log_scan(ok=False, error=f"HTTP {e.code} {detail}", secs=round(time.time() - t0, 1), **info)
+            raise RuntimeError("jorm's photo reader is busy — try again in a minute")
+        except (OSError, ValueError, KeyError) as e:
+            log_scan(ok=False, error=str(e)[:200], secs=round(time.time() - t0, 1), **info)
+            raise RuntimeError("jorm's photo reader didn't answer — try again in a minute")
+    raise RuntimeError("the photo reader didn't answer")
 
 
 def _known_names() -> list[str]:
@@ -111,10 +217,10 @@ def _known_names() -> list[str]:
     return names[:400]
 
 
-def _ask(image: bytes, prompt: str, mime: str) -> str:
+def _ask(image: bytes, prompt: str, mime: str, num_predict: int = 2500, on_text=None) -> str:
     import subprocess           # here, not at the top: the phone runs this package in the browser
     if not available():
-        return _ollama(image, prompt)
+        return _ollama(image, prompt, num_predict, on_text)
     req = json.dumps({"prompt": prompt, "image_b64": base64.b64encode(image).decode(), "mime": mime})
     try:
         out = subprocess.run([str(STUDYCODE / ".venv" / "bin" / "python"), str(WORKER)], input=req,
@@ -143,6 +249,34 @@ def _json(text: str) -> Optional[dict]:
     except json.JSONDecodeError:
         return None
     return data if isinstance(data, dict) else None
+
+
+def items_so_far(text: str) -> list[dict]:
+    """The finished objects of the "items" list in an answer that is still being written."""
+    m = re.search(r'"items"\s*:\s*\[', text)
+    if not m:
+        return []
+    out, depth, start, quoted, escaped = [], 0, None, False, False
+    for i in range(m.end(), len(text)):
+        c = text[i]
+        if quoted:
+            escaped, quoted = (c == "\\" and not escaped), not (c == '"' and not escaped)
+        elif c == '"':
+            quoted = True
+        elif c == "{":
+            if not depth:
+                start = i
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if not depth:
+                try:
+                    out.append(json.loads(text[start:i + 1]))
+                except json.JSONDecodeError:
+                    pass
+        elif c == "]" and not depth:
+            break
+    return out
 
 
 def _num(v, default: float) -> float:
@@ -181,6 +315,8 @@ def qty_text(item: dict) -> str:
     if unit in UNITS and unit not in ("each", "can", "jar", "bottle", "box", "carton", "package", "tub",
                                       "tin", "pouch", "container", "bag"):
         return f"{_fmt(n)} {unit}"
+    if unit == "each" and n >= 20:
+        return f"{_fmt(n)} each"            # a bare "24" in the Pantry's box would be 24 grams
     return _fmt(n)
 
 
@@ -223,7 +359,7 @@ def scan(image: bytes, where: Optional[str] = None, mime: str = "image/jpeg") ->
     where = where if where in PLACES else None
     place = {"fridge": " (the fridge)", "pantry": " (a dry pantry shelf)", "freezer": " (the freezer)"}.get(where, "")
     known = ", ".join(f'"{n}"' for n in _known_names()) or "(none yet)"
-    text = _ask(image, PROMPT.format(place=place, known=known), mime)
+    text = _ask(shrink(image, 1_200_000), PROMPT.format(place=place, known=known), mime, 4000)
     data = _json(text)
     if data is None:
         raise RuntimeError("the model's answer wasn't readable")

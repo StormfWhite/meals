@@ -32,6 +32,24 @@ def name_key(name: str) -> str:
     return "n:" + re.sub(r"(ies|es|s)$", "", n)
 
 
+def find(key: str, learned: dict) -> dict:
+    """The lesson for this line: the exact one, else the one for a near-identical printed line (the same
+    crumpled receipt is never read letter for letter twice: "ONION POWDE" / "ONION POWDER")."""
+    if key in learned:
+        return learned[key]
+    if key.startswith("p:"):
+        import difflib
+        best, hit = 0.0, None
+        for k in learned:
+            if k.startswith("p:") and abs(len(k) - len(key)) <= 3:
+                m = difflib.SequenceMatcher(None, key, k)
+                if m.quick_ratio() >= 0.9 and m.ratio() > best:
+                    best, hit = m.ratio(), k
+        if hit and best >= 0.9:
+            return learned[hit]
+    return {}
+
+
 def all_() -> dict[str, dict]:
     return store.load(stock.STOCK_FILE, {"corrections": []}).get("learned", {})
 
@@ -82,7 +100,7 @@ def learn(changes: list[dict]) -> int:
             got["ingredient_id"] = c.get("ingredient_id")
         if c.get("where") in ("fridge", "pantry", "freezer"):
             got["where"] = c["where"]
-        if c.get("qty") and not (key.startswith("p:") and c.get("weighed")):
+        if c.get("qty") and not (key.startswith(("p:", "c:")) and c.get("weighed")):
             one = _one(c["qty"], float(c.get("count") or 1))
             if one:
                 got["one"] = one

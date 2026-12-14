@@ -212,6 +212,7 @@ App.groceriesPanel = {
     container.querySelectorAll(".gp-stock-badges").forEach(b => b.addEventListener("click", () => this._toggleStock()));
     // the meal lines say where each comes from (fridge / dry / freezer / list): ask again
     if (App.plan && App.plan.refreshSources) App.plan.refreshSources();
+    this._drawUseFirst();
     if (this._stockOpen) this._drawStock();
 
     const rowsOf = (id) => { const el = container.querySelector(id); el.innerHTML = ""; return el; };
@@ -259,6 +260,7 @@ App.groceriesPanel = {
         <span class="gp-head-title">${App.esc(this._title)}</span>
         <span class="gp-head-range dim num">${App.esc(this._range)}</span>
       </div>
+      <div class="gp-usefirst" hidden></div>
       <div class="gp-section${open("grocery")}" data-list="grocery">
         <div class="gp-head-slot"></div>
         <div class="gp-rows" id="gp-grocery-rows"></div>
@@ -460,6 +462,42 @@ App.groceriesPanel = {
   // the Pantry button: open it and bring it into view
   /* The Pantry button: unfold the Pantry and scroll to its head, where the camera is. The list may still be drawing
    * when this is called (it was just opened), so it tries again for a few seconds. */
+  /* What goes bad soonest, at the very top (Storm 2026-12-13): fresh things and cooked meals to use within
+   * USE_FIRST_DAYS. They stay in their own section below; a tap goes to that row. */
+  _drawUseFirst() {
+    const box = this._container && this._container.querySelector(".gp-usefirst");
+    if (!box) return;
+    const today = _planToday(), until = _gpAddDays(today, 5), tomorrow = _gpAddDays(today, 1);
+    const due = (this._stock || []).filter(i => i.use_by && i.use_by <= until && i.fridge_g > 0.5)
+      .map(i => ({ key: i.ingredient_id, name: i.name, where: i.where, by: i.use_by }))
+      .concat((this._meals || []).filter(m => m.where !== "freezer" && m.use_by && m.use_by <= until)
+        .map(m => ({ key: `meal:${m.recipe_id}:${m.where}`, name: m.name, where: m.where, by: m.use_by })))
+      .sort((a, b) => a.by.localeCompare(b.by) || a.name.localeCompare(b.name));
+    const html = due.length ? `<span class="gp-usefirst-label">${App.icon(GP_WARN)} Use first</span>` + due.map(d =>
+      `<button class="gp-usefirst-chip${d.by <= tomorrow ? " warn" : ""}" data-key="${App.esc(d.key)}">` +
+      `<span class="where-${d.where}">${App.icon((GP_PLACES[d.where] || GP_PLACES.fridge)[0])}</span>${App.esc(d.name)}` +
+      `<span class="gp-usefirst-by">${d.by <= today ? "today" : d.by === tomorrow ? "tomorrow" : _gpDay(d.by)}</span></button>`).join("") : "";
+    if (box._html === html) return;           // only a real change redraws it
+    box._html = html;
+    box.innerHTML = html;
+    box.hidden = !due.length;
+    box.querySelectorAll(".gp-usefirst-chip").forEach(b => b.addEventListener("click", () => this._showRow(b.dataset.key)));
+  },
+
+  _showRow(key) {
+    if (this._stockQ) {                        // a search in the box could be hiding the row
+      this._stockQ = "";
+      const q = this._container.querySelector(".gp-stock-q");
+      if (q) q.value = "";
+    }
+    this._flash = { key, until: Date.now() + 2200 };
+    if (!this._stockOpen) this._toggleStock(true); else this._drawStock();
+    setTimeout(() => {
+      const row = this._container && this._container.querySelector(`#gp-stock-rows [data-key="${CSS.escape(key)}"]`);
+      if (row) row.scrollIntoView({ block: "center", behavior: "smooth" });
+    }, 80);
+  },
+
   openPantry(opts = {}) {
     this._stockOpen = true;
     let tries = 0;
@@ -575,7 +613,14 @@ App.groceriesPanel = {
     this._drawScan();
     this._showScan();
     try {
-      const res = await App.api(`/api/stock/${this._weekStart}/scan`, { method: "POST", body: { image, where, week: this._weekStart } });
+      const reading = this._scan;
+      const res = await this._scanStream({ image, where, week: this._weekStart }, (rows) => {
+        if (this._scan !== reading) return;
+        const first = !reading.preview;
+        reading.preview = rows;
+        this._drawScan();
+        if (first) this._showScan();
+      });
       if (res.kind === "receipt") {
         this._scan = { receipt: res.receipt, rows: res.items.map(r => ({ ...r, was: { name: r.name, qty: r.qty, where: r.where } })) };
         if (!res.items.length) App.toast(res.receipt.id ? "Receipt saved — no food on it" : "No food on that receipt");
@@ -589,6 +634,37 @@ App.groceriesPanel = {
     }
     this._drawScan();
     this._showScan();
+  },
+
+  /* The scan, with a receipt's lines handed to `onRows` as the model writes them. The answer is the same as
+   * /scan's; a phone away from home answers in one piece (its relay), which works here too. */
+  async _scanStream(body, onRows) {
+    const res = await fetch(`/api/stock/${this._weekStart}/scan-stream`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const whole = !(res.headers.get("content-type") || "").includes("ndjson");
+    if (!res.ok || whole || !res.body) {
+      if (res.ok && whole) return res.json();
+      let msg = res.statusText;
+      try { msg = (await res.json()).detail || msg; } catch (e) {}
+      throw new Error(msg);
+    }
+    const reader = res.body.getReader(), decode = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      buf += done ? "\n" : decode.decode(value, { stream: true });
+      let at;
+      while ((at = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, at).trim();
+        buf = buf.slice(at + 1);
+        if (!line) continue;
+        const got = JSON.parse(line);
+        if (got.done) return got.done;
+        if (got.error) throw new Error(got.error);
+        if (got.rows) onRows(got.rows);
+      }
+      if (done) throw new Error("the connection dropped");
+    }
   },
 
   /* Straight to the rows to approve: the list opened if it was put away meanwhile (a read takes a minute), the
@@ -621,6 +697,11 @@ App.groceriesPanel = {
   /* Whatever was changed on these rows -- a name, an amount, a place, a tick put on or taken off -- is kept, and
    * the same line comes back that way next time (lessons.py). Only changes are sent; nothing waits on it. */
   async _teach(rows) {
+    const changes = this._changes(rows);
+    if (changes.length) await App.api("/api/scan-lessons", { method: "POST", body: { changes } }).catch(() => {});
+  },
+
+  _changes(rows) {
     const changes = [];
     for (const r of rows) {
       if (!r.key || !r.was) continue;
@@ -633,31 +714,41 @@ App.groceriesPanel = {
       changes.push({ ...c, key: r.key, count: r.count || 1, weighed: !!r.weighed, item: r.name.trim(), was: r.was.name });
       r.was = { name: r.name.trim(), qty: r.qty.trim(), where: r.where }; r.chose = false;
     }
-    if (changes.length) await App.api("/api/scan-lessons", { method: "POST", body: { changes } }).catch(() => {});
+    return changes;
   },
 
-  /* The ticked rows of a receipt go in together (receipt-apply): each to its place, and a list row typed by
-   * hand for it is done with. A row whose amount can't be weighed stays, marked. */
-  async _applyReceipt(sc) {
-    const send = sc.rows.filter(x => x.on && x.name.trim());
+  /* The ticked rows of a receipt go in together (receipt-apply): each to its place, a list row typed by hand
+   * for it done with, and what was edited learned in the same request. A row whose amount can't be weighed
+   * stays and says why; Enter in its amount sends just that one (`only`). */
+  async _applyReceipt(sc, only = null) {
+    if (sc.sending) return;
+    const send = sc.rows.filter(x => x.on && x.name.trim() && (!only || x === only));
     if (!send.length) return;
+    sc.sending = true;
+    const unsent = sc.rows.map(r => [r, r.was, r.chose]);
     try {
       const res = await App.api(`/api/stock/${this._weekStart}/receipt-apply`, { method: "POST", body: { key: sc.receipt.key,
+        changes: this._changes(sc.rows),
         rows: send.map(r => ({ name: r.name.trim(), qty: r.qty.trim() || "1", where: r.where, ingredient_id: r.ingredient_id })) } });
       const done = new Set(res.added.map(n => send[n]));
-      res.failed.forEach(n => { send[n].failed = true; });
+      res.failed.forEach(n => { send[n].failed = (res.why || {})[n] || "needs an amount"; });
       sc.rows = sc.rows.filter(r => !done.has(r) && r.on);
       if (!sc.rows.length) this._scan = null;
       this._stock = res.items;
+      this._meals = res.meals || this._meals;
       res.new.forEach(id => App.resolveLater(id, () => this.refresh()));
       if (!sc.rows.length) setTimeout(() => this._backToDay(), 0);
-      App.toast(`${done.size} added${sc.rows.length ? ` · ${sc.rows.length} need an amount it can weigh` : ""}`);
+      const n = sc.rows.length;
+      App.toast(`${done.size} added${n ? ` · ${n} need${n === 1 ? "s" : ""} an amount` : ""}`);
       if (App.plan && App.plan.refreshSources) App.plan.refreshSources();
     } catch (e) {
+      unsent.forEach(([r, was, chose]) => { r.was = was; r.chose = chose; });   // the edits weren't learned
       App.toast(`Couldn't add the receipt — ${e.message}`);
     }
+    sc.sending = false;
     this._drawScan();
-    this._drawStock();
+    const stuck = this._container && this._container.querySelector(".gp-scan-row.failed .gp-se-qty");
+    if (stuck) { stuck.scrollIntoView({ block: "center" }); stuck.focus(); stuck.select(); }
     this._reload();
   },
 
@@ -1032,7 +1123,9 @@ App.groceriesPanel = {
     box.hidden = !sc;
     if (!sc) { box.innerHTML = ""; return; }
     if (sc.reading) {
-      box.innerHTML = `<div class="gp-scan-wait"><div class="spin"></div>Reading the photo…</div>`;
+      box.innerHTML = `<div class="gp-scan-wait"><div class="spin"></div>Reading the ${sc.preview ? "receipt" : "photo"}…</div>`
+        + (sc.preview || []).map(r => `<div class="gp-row gp-scan-early"><span class="gp-row-name">${App.esc(r.name)}</span>`
+          + `<span class="num">${App.esc(r.qty)}</span></div>`).join("");
       return;
     }
     const n = sc.rows.filter(r => r.on).length;
@@ -1060,6 +1153,7 @@ App.groceriesPanel = {
           <span class="gp-scan-from dim num" title="As printed on the receipt">${App.esc(from)}</span>
           ${r.learned ? `<span class="gp-scan-mark" title="Filled in from what you changed before">${App.icon(GP_USUAL)}</span>` : ""}
           ${mark}
+          ${r.failed ? `<span class="gp-scan-why">${App.esc(r.failed === true ? "needs an amount" : r.failed)}</span>` : ""}
           <span class="gp-stock-pick gp-scan-pick">${Object.keys(GP_PLACES).map(w =>
             `<button class="icon-btn where-${w}${w === at ? " on" : ""}" data-where="${w}" title="${GP_PLACES[w][1]}">${App.icon(GP_PLACES[w][0])}</button>`).join("")}</span>
         </div>
@@ -1072,6 +1166,9 @@ App.groceriesPanel = {
       _gpSuggest(nm, null, { week: () => this._weekStart, onPick: (item) => { r.name = item.name; r.ingredient_id = item.id || null; } });
       nm.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.keyCode === 13) { e.preventDefault(); App.ingSuggest.takeActive(nm); nm.blur(); } });
       el.querySelector(".gp-se-qty").addEventListener("input", (e) => { r.qty = e.target.value; r.estimated = false; });
+      el.querySelector(".gp-se-qty").addEventListener("keydown", (e) => {
+        if ((e.key === "Enter" || e.keyCode === 13) && rc && r.failed) { e.preventDefault(); this._applyReceipt(sc, r); }
+      });
       // where it goes: picked here, sent with everything else by the button at the bottom
       el.querySelectorAll(".gp-scan-pick button").forEach(btn => btn.addEventListener("click", () => {
         r.where = btn.dataset.where;
@@ -1084,8 +1181,8 @@ App.groceriesPanel = {
     box.appendChild(App.el(`<button class="btn-primary gp-scan-go gp-scan-send" ${n ? "" : "disabled"}>${App.icon(GP_CHECK)} Add ${n} to the kitchen</button>`));
     box.querySelectorAll(".gp-scan-go").forEach(go => go.addEventListener("click", async () => {
       box.querySelectorAll(".gp-scan-go").forEach(b => { b.disabled = true; });
-      await this._teach(sc.rows);
       if (rc) { await this._applyReceipt(sc); return; }
+      await this._teach(sc.rows);
       let added = 0;
       for (const r of sc.rows.filter(x => x.on && x.name.trim())) {
         if (await this._addStock(r.name.trim(), r.qty.trim() || "1", r.where || sc.where, true)) { r.added = true; added++; }
@@ -1100,7 +1197,13 @@ App.groceriesPanel = {
   },
 
   _drawStock() {
+    this._drawUseFirst();
     this._paintStock();
+    const f = this._flash;
+    if (f && Date.now() < f.until) {
+      const row = this._container.querySelector(`#gp-stock-rows [data-key="${CSS.escape(f.key)}"]`);
+      if (row) { row.classList.add("flash"); setTimeout(() => row.classList.remove("flash"), f.until - Date.now()); }
+    }
     this._filterStock();
   },
 
@@ -1183,7 +1286,7 @@ App.groceriesPanel = {
       if (this._stockEdit === keyOf(item, frozen)) return editor(item, frozen);
       const text = frozen ? item.freezer_text : item.fridge_text;
       const uses = usedBy(item, frozen);
-      const el = App.el(`<div class="gp-row gp-stock-row${uses ? " has-uses" : ""}" title="Click to change the name, amount or place">
+      const el = App.el(`<div class="gp-row gp-stock-row${uses ? " has-uses" : ""}" data-key="${keyOf(item, frozen)}" title="Click to change the name, amount or place">
         ${gpPlace(frozen ? "freezer" : item.where)}
         <span class="gp-row-name">${App.esc(item.name)}</span>
         <span class="gp-stock-amt num">${App.esc(text || "—")}</span>
@@ -1238,7 +1341,7 @@ App.groceriesPanel = {
         if (App.plan && App.plan.refreshSources) App.plan.refreshSources();
         this.refresh();
       };
-      const el = App.el(`<div class="gp-row gp-stock-row gp-stock-meal" title="Cooked ${_gpDay(m.made)} — − when one's eaten">
+      const el = App.el(`<div class="gp-row gp-stock-row gp-stock-meal" data-key="meal:${m.recipe_id}:${m.where}" title="Cooked ${_gpDay(m.made)} — − when one's eaten">
         <span class="gp-place where-${m.where}">${App.icon(GP_MEAL)}</span>
         <span class="gp-row-name">${App.esc(m.name)}</span>
         <button class="icon-btn gp-meal-dn" title="One eaten">−</button>

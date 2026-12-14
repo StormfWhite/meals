@@ -1526,15 +1526,49 @@ def scan_stock(week: str, body: StockScanBody):
     (receipt_scan.py). Nothing is added here; a receipt is saved in the Receipts app."""
     try:
         image, mime = pantry_scan.decode_image(body.image)
-        out = receipt_scan.scan(image, body.where, mime, week)
+        return _sized(receipt_scan.scan(image, body.where, mime, week))
     except (ValueError, RuntimeError) as e:
         raise HTTPException(502, str(e))
+
+
+@app.post("/api/stock/{week}/scan-stream")
+def scan_stock_stream(week: str, body: StockScanBody):
+    """The same scan, one JSON object a line: {"rows": [...]} as a receipt is being read, then
+    {"done": the /scan answer} or {"error": "..."}."""
+    import queue
+    import threading
+    out: "queue.Queue[dict]" = queue.Queue()
+
+    def work():
+        try:
+            image, mime = pantry_scan.decode_image(body.image)
+            res = receipt_scan.scan(image, body.where, mime, week, on_rows=lambda r: out.put({"rows": r}))
+            out.put({"done": _sized(res)})
+        except (ValueError, RuntimeError) as e:
+            out.put({"error": str(e)})
+        except Exception as e:                  # noqa: BLE001 - the panel is waiting for a last line
+            pantry_scan.log_scan(ok=False, error=f"{type(e).__name__}: {e}"[:200])
+            out.put({"error": "something went wrong reading it"})
+
+    threading.Thread(target=work, daemon=True).start()
+
+    def lines():
+        while True:
+            got = out.get()
+            yield json.dumps(got) + "\n"
+            if "rows" not in got:
+                return
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson")
+
+
+def _sized(out: dict) -> dict:
     if out["kind"] == "receipt":
         for row in out["items"]:
             # a line with no size and nothing remembered: how big one usually is (the store's product)
             if re.fullmatch(r"\d{1,2}", row["qty"]) and not row.get("learned"):
                 ing = ingredients.get(row["ingredient_id"]) if row["ingredient_id"] else None
-                if not (ing and nutrition.count_grams(ing)):
+                if not (ing and nutrition.count_grams(ing)) and not (ing and row.get("estimated")):
                     try:
                         pack = usual_pack(UsualPackBody(name=row["name"]))["text"]
                         row["qty"] = pack if row["qty"] == "1" else f'{row["qty"]} x {pack}'
@@ -1564,13 +1598,16 @@ class ReceiptRow(BaseModel):
 class ReceiptApplyBody(BaseModel):
     key: str
     rows: list[ReceiptRow]
+    changes: list[dict] = []           # what was edited on them, learned before adding (one press)
 
 
 @app.post("/api/stock/{week}/receipt-apply")
 def apply_receipt(week: str, body: ReceiptApplyBody):
     """The ticked rows of a receipt: each into its place, a hand-added list row for it cleared.
-    `failed` = rows whose amount couldn't be weighed (nothing of theirs was added)."""
-    added, failed, new = [], [], []
+    `failed` = rows whose amount couldn't be weighed (nothing of theirs was added), `why` says so."""
+    if body.changes:
+        lessons.learn(body.changes)
+    added, failed, new, why = [], [], [], {}
     for n, row in enumerate(body.rows):
         name = row.name.strip()
         if not name:
@@ -1590,13 +1627,15 @@ def apply_receipt(week: str, body: ReceiptApplyBody):
                 pass
         if not grams:
             failed.append(n)
+            why[str(n)] = f"can't weigh “{row.qty}” — type oz or g"
             continue
         stock.add(ing["id"], grams, week, row.where if row.where in receipt_scan.PLACES else None)
         receipt_scan.bought(week, ing["id"])
         added.append(n)
     if added:
         receipt_scan.remember(body.key)
-    return {"added": added, "failed": failed, "new": new, "items": stock.Ledger().on_hand(week)}
+    return {"added": added, "failed": failed, "why": why, "new": new, "items": stock.Ledger().on_hand(week),
+            "meals": _meals_put_away(week)}
 
 
 class StockMoveBody(BaseModel):

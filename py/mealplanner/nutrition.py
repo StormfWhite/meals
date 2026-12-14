@@ -16,7 +16,7 @@ import datetime
 import re
 from typing import Optional
 
-from . import board, config, ingredients, recipes
+from . import board, config, ingredients, packs, recipes
 
 NUTRIENT_KEYS = ("calories_kcal", "protein_g", "fiber_g")
 
@@ -81,7 +81,10 @@ UNIT_ALIASES = {"teaspoon": "tsp", "teaspoons": "tsp", "tablespoon": "tbsp", "ta
                 "cans": "can", "jars": "jar", "bags": "bag", "boxes": "box", "bottles": "bottle",
                 "cartons": "carton", "packages": "package", "pkg": "package", "packs": "package",
                 "pack": "package", "tubs": "tub", "tins": "tin", "pouches": "pouch", "containers": "container",
-                "pieces": "piece", "pc": "piece", "pcs": "piece", "whole": "whole", "ea": "each"}
+                "pieces": "piece", "pc": "piece", "pcs": "piece", "whole": "whole", "ea": "each",
+                "packets": "packet", "pkt": "packet", "pkts": "packet", "envelope": "packet", "envelopes": "packet",
+                "sachet": "packet", "sachets": "packet", "bunches": "bunch", "heads": "head", "sticks": "stick",
+                "loaves": "loaf"}
 WEIGHTS_G = {"oz": 28.3495, "lb": 453.592, "kg": 1000.0}
 # every kitchen volume in teaspoons, so one known volume ("1 cup" = 225 g) weighs all the others
 TSP_PER = {"tsp": 1, "tbsp": 3, "cup": 48, "fl oz": 6, "pint": 96, "quart": 192, "gallon": 768,
@@ -198,6 +201,9 @@ def qty_to_grams(ingredient: dict, qty: float, unit: str) -> Optional[float]:
         if grams_per_unit is not None and unit in ("large", "small", "extra large") and "medium" in conversions \
                 and grams_per_unit == conversions.get("medium"):
             grams_per_unit *= {"large": 1.25, "small": 0.75, "extra large": 1.45}[unit]   # only a medium is known
+    if grams_per_unit is None:
+        # "a bunch of parsley", "3 packets" of yeast: the usual package (packs.py)
+        grams_per_unit = packs.grams(ingredient.get("name") or "", unit)
     if grams_per_unit is None:
         return None
     return qty * grams_per_unit

@@ -24,6 +24,7 @@ mealplanner/label.py
 mealplanner/learning.py
 mealplanner/lessons.py
 mealplanner/nutrition.py
+mealplanner/packs.py
 mealplanner/pairings.py
 mealplanner/pantry_scan.py
 mealplanner/paths.py
@@ -39,6 +40,7 @@ mealplanner/shared.py
 mealplanner/sides.py
 mealplanner/stats.py
 mealplanner/stock.py
+mealplanner/storefind.py
 mealplanner/store.py
 mealplanner/suggest.py
 mealplanner/watch.py

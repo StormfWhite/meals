@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import aisles, canon, forms, groceries, ingredients, lessons, pantry_scan, stock, store
+from . import aisles, canon, forms, groceries, ingredients, lessons, nutrition, pantry_scan, stock, store, storefind
 
 RECEIPTS_URL = os.environ.get("RECEIPTS_URL", "https://jorm.tail74ab32.ts.net:10000").rstrip("/")
 QUEUE = Path(os.environ.get("MEALPLANNER_RECEIPT_QUEUE", str(Path.home() / ".cache" / "mealplanner-receipts-queue")))
@@ -40,14 +40,18 @@ IF IT IS A RECEIPT, reply:
 {{"kind": "receipt", "store": "store name" | null, "date": "YYYY-MM-DD" | null, "total": 0.00 | null, \
 "items": [{{"printed": "the line exactly as printed", "name": "...", "brand": "..." | null, "count": 1, \
 "size": "15 oz" | null, "unit": "can" | "jar" | "bag" | "box" | "bottle" | "carton" | "package" | "tub" | "bunch" | \
-"head" | "each" | null, "price": 0.00 | null, "food": true, "frozen": false, "where": "fridge" | "pantry" | "freezer"}}]}}
-- One entry per purchased line, top to bottom. NOT subtotal, tax, total, payment, change, savings, coupons \
-or loyalty lines.
+"head" | "packet" | "each" | null, "price": 0.00 | null, "food": true, "frozen": false, "where": "fridge" | "pantry" | "freezer"}}]}}
+- Write the JSON compactly, without line breaks or indentation.
+- Keep it short: ALWAYS give "printed", "name", "price" and "count"; LEAVE OUT every other key whose value is \
+null or false, and "food" unless it is false.
+- One entry per purchased line, top to bottom. NOT subtotal, tax, total, payment, change, savings, coupons, \
+loyalty lines, or deposit/fee lines (CRV, bottle deposit, bag fee) -- those belong to the item above them.
 - "name": what that abbreviated line IS, as written on a grocery list, without the brand \
-("GOYA BLK BN 15Z" = "black beans", "KRO 2% MLK GAL" = "milk"). If one of these names already kept is the \
-same food, copy it exactly: {known}
+("GOYA BLK BN 15Z" = "black beans", "KRO 2% MLK GAL" = "milk"). Plain grocery names, singular or plural as you like (code matches them).
 - "count": how many were bought ("3 @ 0.99" = 3). A weighed line ("2.31 lb @ 0.59/lb") is count 1 with \
-"size": "2.31 lb".
+"size": "2.31 lb". A multi-pack on the line ("3PK", "12CT") is that many "packet" or "each".
+- Costco receipts: the number starting a line is the item number (keep it in "printed"), "KS" is the Kirkland \
+Signature brand, "ORG" is organic.
 - "size": the amount ONE holds, only if the line says it ("15Z" = "15 oz", "GAL" = "128 fl oz", "DOZ" = count 12, \
 unit "each"); else null. Never guess a size.
 - "food": false for anything that is not food or drink (paper towels, soap, bags, bag fees, medicine).
@@ -57,14 +61,26 @@ IF IT IS FOOD IN A KITCHEN, add "kind": "shelf" to the object described here:
 {shelf}
 """
 
+SHELF = """\
+{{"kind": "shelf", "where": "fridge" | "pantry" | "freezer", "items": [{{"name": "...", "brand": "..." | null, "count": 1, \
+"size": "32 oz" | null, "unit": "can" | "jar" | "bag" | "box" | "bottle" | "carton" | "package" | "tub" | "bunch" | \
+"head" | "packet" | "each" | null, "left": 1.0, "read": true}}]}}
+- Photo{place}. "name": the food as on a grocery list, no brand. "count": identical containers visible. \
+"size": printed on ONE package, else a normal-size estimate with "read": false. "left": 0.5 = half full, 1.0 = \
+unopened. Only what you can see; skip non-food. Nothing recognisable: "items": [].
+"""
+
+# lines that are never a purchase, whatever the model made of them (checked on the printed text and the name)
+NOT_AN_ITEM = re.compile(r"^\W*(sub ?total|total|balance|tax|sales tax|crv|deposit|bottle deposit|bag fee|change|cash|"
+                         r"savings?|you saved|coupon|discount|loyalty|points|visa|mastercard|debit|credit)\b", re.I)
+
 FROZEN = re.compile(r"\bfrozen\b|\bice ?cream\b|\bpopsicles?\b|\bsorbet\b|\bgelato\b|\bfroyo\b", re.I)
 PLACES = pantry_scan.PLACES
 
 
 def prompt(where: Optional[str]) -> str:
     place = {"fridge": " (the fridge)", "pantry": " (a dry pantry shelf)", "freezer": " (the freezer)"}.get(where, "")
-    known = ", ".join(f'"{n}"' for n in pantry_scan._known_names()) or "(none yet)"
-    return PROMPT.format(known=known, shelf=pantry_scan.PROMPT.format(place=place, known="the list above"))
+    return PROMPT.format(shelf=SHELF.format(place=place))
 
 
 def _money(v) -> Optional[float]:
@@ -133,6 +149,43 @@ def printed_size(line: str) -> Optional[str]:
     return None
 
 
+def printed_count(line: str) -> Optional[int]:
+    """"YEAST 3PK" -> 3, "KS EGGS 24CT" -> 24, "EGGS 5DZ" -> 60."""
+    m = re.search(r"(?<![\d.])(\d{1,3}) ?(PK|CT|DZ)\b", (line or "").upper())
+    if not m:
+        return None
+    n = int(m.group(1)) * (12 if m.group(2) == "DZ" else 1)
+    return n if 1 < n <= 144 else None
+
+
+def _counted(item: dict, name: str, ing: Optional[dict]) -> dict:
+    """A multi-pack the model left as one: only when the pieces are something that can be weighed."""
+    probe = ing or {"name": name}
+    if not item.get("unit") and not pantry_scan._size(item.get("size")) and not nutrition.count_grams(probe) \
+            and nutrition.qty_to_grams(probe, 1, "bunch"):
+        item = {**item, "unit": "bunch"}             # "PARSLEY ITLN": herbs and greens are sold by the bunch
+    n = printed_count(_clean(item.get("printed")))
+    if not n or pantry_scan._num(item.get("count"), 1.0) != 1 or pantry_scan._size(item.get("size")):
+        return item
+    for unit in ("packet", "each"):
+        if nutrition.qty_to_grams(probe, n, unit) or (unit == "each" and re.search(r"\beggs?\b", name, re.I)):
+            return {**item, "count": n, "unit": unit}
+    return item
+
+
+def _stored(item: dict, found: dict) -> dict:
+    """The store's size on a line that had none. A model that already counted the pieces of a multi-pack
+    ("3" for a 3 ct box of yeast) isn't multiplied again."""
+    count, per = pantry_scan._num(item.get("count"), 1.0), found["per"]
+    total = count if per > 1 and count == per else count * per
+    out = {**item, "count": total}
+    if found["size"]:
+        out["size"] = found["size"]
+    else:
+        out["unit"] = "each"
+    return out
+
+
 def _qty(item: dict, ing: Optional[dict]) -> str:
     """The amount in the Pantry's words. No size read: the one printed on the line, else the usual pack."""
     if not pantry_scan._size(item.get("size")) and printed_size(_clean(item.get("printed"))):
@@ -145,29 +198,69 @@ def _qty(item: dict, ing: Optional[dict]) -> str:
     return q
 
 
-def rows(data: dict) -> list[dict]:
+def _named(item: dict) -> str:
+    name, brand = _clean(item.get("name")), _clean(item.get("brand"))
+    name = re.sub(r"^(ks|kirkland( signature)?)\s+", "", name, flags=re.I)
+    if brand and name.lower().startswith(brand.lower() + " "):
+        name = name[len(brand) + 1:]
+    return name
+
+
+def _line_key(printed: str, name: str, chain: Optional[str]) -> str:
+    """Costco prints its item number: it names the thing however the abbreviation gets read."""
+    m = re.match(r"^\W*(?:[A-Z]\s+)?(\d{4,7})\b", printed.upper()) if chain == "costco" else None
+    return f"c:{m.group(1)}" if m else lessons.line_key(printed, name)
+
+
+def lookup(data: dict, chain: Optional[str], catalog: dict) -> dict[str, dict]:
+    """The store's product for each food line that has no size of its own."""
+    wanted = []
+    for item in data.get("items") or []:
+        if not isinstance(item, dict) or item.get("food") is False:
+            continue
+        printed, name = _clean(item.get("printed"))[:60], _named(item)
+        if not name or NOT_AN_ITEM.search(printed) or lessons.WEIGHED.search(printed) \
+                or pantry_scan._size(item.get("size")) or printed_size(printed) or storefind.loose_produce(name) \
+                or storefind.GENERIC.search(name):
+            continue
+        price, count = _money(item.get("price")), pantry_scan._num(item.get("count"), 1.0)
+        wanted.append({"key": _line_key(printed, name, chain), "name": name, "brand": _clean(item.get("brand")),
+                       "unit_price": round(price / count, 2) if price else None})
+    return storefind.find_many(chain, wanted)
+
+
+def rows(data: dict, chain: Optional[str] = None, ask_store: bool = False) -> list[dict]:
     """The model's receipt lines -> rows: food only, one per food, an amount and a place each."""
     catalog = _catalog()
+    at_store = lookup(data, chain, catalog) if ask_store else {}
     learned = lessons.all_()
     out: dict[str, dict] = {}
     for item in data.get("items") or []:
         if not isinstance(item, dict) or item.get("food") is False:
             continue
-        name = _clean(item.get("name"))
-        brand = _clean(item.get("brand"))
-        if brand and name.lower().startswith(brand.lower() + " "):
-            name = name[len(brand) + 1:]
+        if NOT_AN_ITEM.search(_clean(item.get("printed"))) or NOT_AN_ITEM.search(_clean(item.get("name"))):
+            continue
+        name = _named(item)
         if not name or len(name) > 60:
             continue
-        ing = match(name, catalog)
-        name = ing["name"] if ing else canon.canon(name)
-        at = place(name, ing, item.get("frozen") is True, item.get("where"))
         printed = _clean(item.get("printed"))[:60]
+        key = _line_key(printed, name, chain)
+        product = at_store.get(key)
+        ing = match(name, catalog)
+        if not ing and product:          # "rapid rise yeast" -> the store calls it Instant Yeast: the catalog's
+            words = storefind._stems(product["description"])
+            ing = next((i for i in catalog.values()
+                        if len(storefind._stems(i["name"])) > 1 and storefind._stems(i["name"]) <= words), None)
+        name = ing["name"] if ing else canon.canon(name)
+        if product:
+            item = _stored(item, product)
+        item = _counted(item, name, ing)
+        at = place(name, ing, item.get("frozen") is True, (product or {}).get("where") or item.get("where"))
         count = pantry_scan._num(item.get("count"), 1.0)
         weighed = bool(lessons.WEIGHED.search(printed))
         row = {"name": name, "ingredient_id": ing["id"] if ing else None, "qty": _qty(item, ing),
-               "where": at, "estimated": False, "printed": printed,
-               "price": _money(item.get("price")), "key": lessons.line_key(printed, name),
+               "where": at, "estimated": bool(product), "printed": printed,
+               "price": _money(item.get("price")), "key": key,
                "count": count, "weighed": weighed}
         apply_lesson(row, learned, catalog)
         name, at = row["name"], row["where"]
@@ -204,7 +297,7 @@ def _sum(a: str, b: str) -> Optional[str]:
 
 def apply_lesson(row: dict, learned: dict, catalog: dict, picked: Optional[str] = None) -> None:
     """What was changed on this line last time, done again. A place picked for this photo still wins."""
-    line = learned.get(row["key"]) or {}
+    line = lessons.find(row["key"], learned)
     read_as = learned.get(lessons.name_key(row["name"])) or {}       # the misreading, corrected anywhere
     name = line.get("name") or read_as.get("name") or row["name"]
     item = learned.get(lessons.name_key(name)) or {}                 # where this item goes, wherever bought
@@ -308,11 +401,39 @@ def _flush() -> None:
 
 # ── the scan ─────────────────────────────────────────────────────────────
 
-def scan(image: bytes, where: Optional[str] = None, mime: str = "image/jpeg", week: Optional[str] = None) -> dict:
+def preview(text: str) -> list[dict]:
+    """Rows out of a receipt that is still being read: name and amount, to show; not yet to tick."""
+    if not re.search(r'"kind"\s*:\s*"receipt"', text):
+        return []
+    items = pantry_scan.items_so_far(text)
+    if not items:
+        return []
+    m = re.search(r'"store"\s*:\s*"([^"]*)"', text)
+    found = rows({"items": items}, storefind.chain_of(m.group(1) if m else ""))
+    return [{k: r[k] for k in ("name", "qty", "where", "printed", "price")} for r in found]
+
+
+def scan(image: bytes, where: Optional[str] = None, mime: str = "image/jpeg", week: Optional[str] = None,
+         on_rows=None) -> dict:
     """{kind: "shelf", where, items} or {kind: "receipt", where: None, items, receipt: {...}}."""
     where = where if where in PLACES else None
-    data = pantry_scan._json(pantry_scan._ask(image, prompt(where), mime))
+    small = pantry_scan.shrink(image, 1_600_000, paper=True)
+    pantry_scan.log_scan(step="prep", bytes_in=len(image), bytes_out=len(small), where=where)
+    started, sent = time.time(), []
+
+    def grew(partial: str) -> None:
+        found = preview(partial)
+        if len(found) > len(sent):
+            if not sent:
+                pantry_scan.log_scan(step="first_row", secs=round(time.time() - started, 1))
+            sent[:] = found
+            on_rows(found)
+
+    text = pantry_scan._ask(small, prompt(where), mime if small is image else "image/jpeg",
+                            **({"on_text": grew} if on_rows else {}))
+    data = pantry_scan._json(text)
     if data is None:
+        pantry_scan.log_scan(ok=False, error="unreadable answer", head=text[:200])
         raise RuntimeError("the model's answer wasn't readable")
     if data.get("kind") != "receipt":
         seen = data.get("where") if data.get("where") in PLACES else None
@@ -323,7 +444,12 @@ def scan(image: bytes, where: Optional[str] = None, mime: str = "image/jpeg", we
             r["on"] = not r.get("skipped")
         return {"kind": "shelf", "where": where or seen, "items": items}
     shop, date, total = _clean(data.get("store"))[:60], _date(data.get("date")), _money(data.get("total"))
-    found = rows(data)
+    chain = storefind.chain_of(shop, groceries.active_shop("grocery"))
+    t0 = time.time()
+    found = rows(data, chain, ask_store=True)
+    pantry_scan.log_scan(step="read", kind="receipt", store=shop, chain=chain, lines=len(data.get("items") or []),
+                         rows=len(found), store_secs=round(time.time() - t0, 1),
+                         secs=round(time.time() - started, 1))
     week = week or groceries.list_week()
     mark_list(found, week, date)
     key = receipt_key(shop, date, total, hashlib.sha1(image).hexdigest())
