@@ -138,7 +138,7 @@ App.plan = {
     return this.render(body);
   },
 
-  async _load(body, soft = false) {
+  async _load(body, soft = false, again = 0) {
     if (this._fast) {
       this._fast = false;
       const old = body.querySelector("#list-panel");
@@ -177,7 +177,15 @@ App.plan = {
       S ? S.pots : App.api("/api/bulk").catch(() => ({ items: [] })),
     ]);
     if (App.state.view !== "plan") return false;                    // tapped on to another screen while this loaded
-    if (soft && (this._saveSeq || 0) !== saved0) return false;      // (it would paint the week as it was BEFORE the save)
+    if ((this._saveSeq || 0) !== saved0 || this._saving > 0) {
+      // what was fetched may predate a save made while it was loading (or one still on its way): never paint
+      // it. The background check just waits for the next one; a real load waits for the save, then asks again.
+      if (soft) return false;
+      if (again < 4) {
+        for (let i = 0; i < 50 && this._saving > 0; i++) await new Promise(r => setTimeout(r, 100));
+        return this._load(body, soft, again + 1);
+      }
+    }
     if (phone && !S) this._static = { at: Date.now(), recipes: recipesRes, ingredients: ingredientsRes, ob, ol, od, members: membersRes, pots: bulkRes };
     this._pots = (bulkRes.items || []).filter(i => Object.keys(i.have || {}).length);   // made in bulk, some left
     this._members = (membersRes.members || []).filter(m => m.active !== false);
@@ -435,6 +443,7 @@ App.plan = {
         const res = await App.api(`/api/board/meal-options?meal=${meal}`);
         self._options[meal] = res.options;
       },
+      saving: (n) => { self._saving = Math.max(0, (self._saving || 0) + n); },
       onWeekChanged: (week) => {
         self._saveSeq = (self._saveSeq || 0) + 1;
         self._weeks[week.week_start] = week;

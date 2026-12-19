@@ -962,7 +962,14 @@ App.mealBlock = {
     // ── persistence ──────────────────────────────────────────────────
     const markDirty = () => { dirty = true; };
 
+    // a save in flight counts for the page's quiet refresh (plan.js _load): it must not paint the week
+    // as it was before an edit whose answer has not come back yet
     const commit = async () => {
+      if (!dirty) return;
+      host.saving(1);
+      try { await commitNow(); } finally { host.saving(-1); }
+    };
+    const commitNow = async () => {
       if (!dirty) return;
       dirty = false;
       const week = host.getWeek();
