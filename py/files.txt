@@ -11,6 +11,7 @@ mealplanner/bulk.py
 mealplanner/canon.py
 mealplanner/catalog.py
 mealplanner/config.py
+mealplanner/cooking.py
 mealplanner/fdc.py
 mealplanner/forms.py
 mealplanner/gaps.py

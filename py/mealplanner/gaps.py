@@ -242,7 +242,9 @@ def for_days(days: dict[str, dict], on_hand: Optional[set] = None,
             for m in day.get("meals") or []:
                 if not m.get("lines"):
                     continue
-                for p in pairings.for_meal(m["lines"], m.get("servings"), n_people, owned, today):
+                from . import cooking
+                ctx = cooking.context_from_request(m.get("ctx"))
+                for p in pairings.for_meal(m["lines"], m.get("servings"), n_people, owned, today, ctx):
                     if p["kind"] != "tip":
                         res.append({**p, "meal": m.get("label") or ""})
             return res

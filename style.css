@@ -291,6 +291,13 @@ svg.icon { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-w
 .mb:hover .mb-who, .mb:focus-within .mb-who { opacity: 0.6; }
 .mb-who.on { opacity: 1; color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent);
   background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.mb-cookall { display: inline-flex; align-items: center; padding: 1px 4px; border: 1px solid transparent; border-radius: 20px;
+  background: none; color: var(--text-dim); cursor: pointer; opacity: 0; }
+.mb-cookall[hidden] { display: none; }
+.mb-cookall svg { width: 11px; height: 11px; }
+.mb:hover .mb-cookall, .mb:focus-within .mb-cookall { opacity: 0.6; }
+.mb-cookall.on { opacity: 1; color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .mb-total { margin-left: auto; font-size: 10px; color: var(--text-dim); white-space: nowrap; }
 
 .mb-name-row { position: relative; display: flex; align-items: center; gap: 3px; }
@@ -346,6 +353,9 @@ button.mb-tag:hover { color: var(--good); border-color: var(--good); }
 .mb-note:focus, .mb-note.has-note { flex: 0 1 64px; }
 /* no empty "…" box on every line: a note only shows when the line already has one (an import's ", diced") */
 .mb-note:not(.has-note):not(:focus) { display: none; }
+.np-cook { display: flex; align-items: center; gap: 5px; margin: 2px 0 4px; font-size: 11px; color: var(--text-dim); }
+.np-cook svg { width: 12px; height: 12px; flex: none; }
+.np-cook.cooked { color: var(--accent); }
 .mb-stat { flex: 0 0 auto; min-width: 0; font-size: 10px; color: var(--text-dim); text-align: right; white-space: nowrap; overflow: hidden; }
 /* one day, one wide column: ingredient and amount stay together on the
    left and the stats ride out to the right margin */
@@ -366,6 +376,15 @@ button.mb-tag:hover { color: var(--good); border-color: var(--good); }
 .mb-inside { display: none; flex: 1 0 100%; flex-wrap: wrap; gap: 0 10px; padding: 0 0 2px 6px; font-size: 10px; color: var(--text-dim); opacity: .8; }
 .mb-row.inside-open .mb-inside { display: flex; }
 .mb-inside i { font-style: normal; opacity: .7; }
+/* raw / cooked per line: a leaf or a flame; dim while worked out by the server, solid once tapped */
+.mb-cook { flex: none; width: 15px; height: 15px; padding: 0; border: 0; background: none; color: var(--text-dim); opacity: .3;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.mb-cook[hidden] { display: none; }
+.mb-cook svg { width: 11px; height: 11px; }
+.mb-cook.cooked { color: var(--accent); opacity: .55; }
+.mb-cook.tapped { opacity: 1; }
+.mb-cook:disabled { cursor: default; opacity: .3; }
+.mb-row:hover .mb-cook:not(:disabled) { opacity: .85; }
 .mb-row-x { width: 15px; height: 15px; opacity: 0; flex: none; }
 .is-week .mb-row-x { position: absolute; right: 0; top: 50%; transform: translateY(-50%); background: var(--panel); }
 .mb-row-x svg { width: 10px; height: 10px; }

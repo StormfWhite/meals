@@ -47,6 +47,16 @@ App.nutPop = (() => {
     return `<span class="np-bar ${tone} ${kind}" title="${App.esc(p.name)} ${p.pct}%"><i style="width:${w}%"></i></span>`;
   };
 
+  // "Cooked (sauteed): vitamin C -15%, folate -15% vs raw" -- the USDA retention factors the numbers below already include
+  const cookLine = (c) => {
+    if (!c) return "";
+    const cooked = c.method !== "raw";
+    const what = c.locked ? `Already cooked (${c.method}): the USDA record is the cooked food`
+      : cooked ? `Cooked (${c.method})${c.lost.length ? ": " + c.lost.join(", ") + " vs raw" : ""}` : "Raw";
+    return `<div class="np-cook${cooked ? " cooked" : ""}">${App.icon(cooked ? '<path d="M12 22a7 7 0 0 0 7-7c0-4-3-6-4-10-2 2-3 4-3 6-1-1-2-2-2-4-2 2-5 5-5 8a7 7 0 0 0 7 7Z"/>'
+      : '<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.5 19 2c1 2 2 4.2 2 8 0 5.5-4.8 10-10 10Z"/><path d="M2 21c0-3 1.9-5.3 5-6"/>')}<span>${App.esc(what)}</span></div>`;
+  };
+
   function paint() {
     if (!el) return;
     const d = data;
@@ -61,7 +71,8 @@ App.nutPop = (() => {
             .map(([k, t, tip]) => `<button data-mode="${k}" title="${tip}" class="${mode === k ? "on" : ""}">${t}</button>`).join("")}
         </div>
       </div>
-      ${d.description ? `<div class="np-usda">${App.esc(d.description)}</div>` : ""}`;
+      ${d.description ? `<div class="np-usda">${App.esc(d.description)}</div>` : ""}
+      ${cookLine(d.cook)}`;
     const pairs = (d.pairings || []).map((p, i) => `
       <div class="np-pair ${p.kind}" data-i="${i}">
         <button class="np-pair-line" title="${KIND[p.kind][1]}">${App.icon(KIND[p.kind][0])}<span>${App.esc(p.line)}${p.helpers && p.helpers.length ? ` <i>· ${App.esc(p.helpers.join(", "))}</i>` : ""}</span>${App.icon(CHEV)}</button>
@@ -110,7 +121,7 @@ App.nutPop = (() => {
     const my = ++seq;
     try {
       const res = await App.api("/api/nutrition/line", { method: "POST", body: {
-        ingredient_id: ctx.ingredient_id, qty: ctx.qty, unit: ctx.unit,
+        ingredient_id: ctx.ingredient_id, qty: ctx.qty, unit: ctx.unit, cook: ctx.cook || "", ctx: ctx.ctx || {},
         eaters: ctx.eaters || null, servings: ctx.servings || null, meal_lines: ctx.meal_lines || [] } });
       if (my !== seq || !el) return;           // closed, or another line was opened since
       res.amountText = ctx.amountText || "";

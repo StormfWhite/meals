@@ -195,8 +195,28 @@ App.position = function () {
 /* In the shop: opening the app on a phone that is at the picked grocery store or farmer's market pulls
  * up the grocery list at that shop's section (Storm 2026-10-31). Judged like the shop watch: within
  * 400 m of the shop's map pin counts as inside. Once per open; if the list was already touched, or
- * there's no fix, nothing happens. Away from every saved home (300 m) and not at a shop: the list from the
- * top. At home nothing opens by itself: the plan shows today, and the whole week on Fridays (plan.js). */
+ * there's no fix, nothing happens. Anywhere else nothing opens by itself (Storm 2026-12-13). */
+/* The phone opens on the meals (Storm 2026-12-13): the list comes up by itself only at the picked grocery
+ * store or farmer's market, or during the calendar's planning event -- and never once something's been tapped. */
+App.touched = false;
+App.isPhone = () => window.matchMedia("(max-width: 760px)").matches;
+App.autoList = async function (kind) {
+  for (let i = 0; i < 80 && !document.getElementById("plan"); i++) await new Promise((ok) => setTimeout(ok, 250));
+  if (App.touched || App.state.view !== "plan" || !document.getElementById("plan") || (App.plan && App.plan._listTouched)) return;
+  App.plan.toggleList(true);
+  if (document.activeElement) document.activeElement.blur();   // it opened by itself: no keyboard over it
+  if (!kind) return;
+  for (let i = 0; i < 20; i++) {            // the list draws a moment after it opens
+    const sec = document.querySelector(`#list-panel .gp-section[data-list="${kind}"]`);
+    if (sec) { sec.scrollIntoView({ block: "start" }); return; }
+    await new Promise((ok) => setTimeout(ok, 250));
+  }
+};
+App.listIfPlanning = async function () {
+  const r = await App.api("/api/planning").catch(() => null);
+  if (r && r.now) await App.autoList();
+};
+
 App.listWhereIAm = async function () {
   // a FRESH fix (the shared one may be 15 min old, still at home), asked twice before giving up
   const fix = () => new Promise((ok) => navigator.geolocation
@@ -232,18 +252,7 @@ App.listWhereIAm = async function () {
     const d = metres(f.lat, f.lon);
     if (d <= 400 && (!best || d < best.d)) best = { d, kind: f.kind };
   }
-  // out of the house (not within 300 m of any saved home) and not at a shop: still the list, from the top
-  const homes = (pl && pl.places) || [];
-  const away = homes.length && homes.every((h) => metres(h.lat, h.lon) > 300);
-  if (!best && away) best = { d: 0, kind: "grocery" };
-  if (!best || (App.plan && App.plan._listTouched)) return;
-  if (App.state.view !== "plan") App.setView("plan");
-  App.plan.toggleList(true);
-  for (let i = 0; i < 20; i++) {            // the list draws a moment after it opens
-    const sec = document.querySelector(`#list-panel .gp-section[data-list="${best.kind}"]`);
-    if (sec) { sec.scrollIntoView({ block: "start" }); return; }
-    await new Promise((ok) => setTimeout(ok, 250));
-  }
+  if (best) await App.autoList(best.kind);
 };
 
 /* Swipe a row sideways to remove it (phones) -- grocery rows, market lines, a meal's ingredient
@@ -337,6 +346,9 @@ App.esc = function (s) {
 
 App.setView = function (view) {
   if (App.state.view !== view && App.plan) App.plan._static = null;   // lists may have changed elsewhere: ask again next time
+  // a new screen gets a new #body: the one still loading (tapped away from early) draws into the old, gone one
+  const old = document.getElementById("body");
+  if (App.state.view !== view && old.childElementCount) old.replaceWith(old.cloneNode(false));
   App.state.view = view;
   document.body.dataset.view = view;
   document.querySelectorAll(".nav-icon").forEach(b => b.classList.toggle("on", b.dataset.view === view));
@@ -527,10 +539,25 @@ function init() {
   App.setView(paneView || "plan");
   if (!paneView && (window.MealsAndroid || /Mobi|iPhone|Android/.test(navigator.userAgent))) {
     // on open, and again whenever the app comes back to the front (a shop is reached with the app already open)
-    let lastLook = 0;
-    const look = () => { if (Date.now() - lastLook < 60000) return; lastLook = Date.now(); App.listWhereIAm().catch(() => {}); };
+    let lastLook = 0, hiddenAt = 0;
+    const look = () => {
+      if (Date.now() - lastLook < 60000) return;
+      lastLook = Date.now();
+      App.listIfPlanning().catch(() => {});
+      App.listWhereIAm().catch(() => {});
+    };
+    document.addEventListener("pointerdown", () => { App.touched = true; }, true);
     look();
-    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") look(); });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible") { hiddenAt = Date.now(); return; }
+      App.touched = false;
+      if (hiddenAt && Date.now() - hiddenAt > 600000) {      // away a while: this is opening it again
+        App.plan._listTouched = false; App.plan._listOpen = false;
+        App.plan._date = null;
+        App.setView("plan");
+      }
+      look();
+    });
   }
 
   // recipes handed over by the Recipes app: files in the inbox (laptop) or an intent text (Android shell)

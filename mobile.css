@@ -145,6 +145,8 @@ body.offline #topbar::after { content: "offline · saved on this phone"; font-si
 }
 /* whose meal: no hover on a phone, so the button stays faintly there on a planned meal */
 @media (max-width: 760px) { .mb.filled .mb-who { opacity: 0.45; } .mb .mb-who.on { opacity: 1; } .mb-who svg { width: 14px; height: 14px; } }
+/* raw / cooked: the meal's flame is as findable as the who button; a line's leaf/flame is a finger-sized target */
+@media (max-width: 760px) { .mb.filled .mb-cookall { opacity: 0.45; } .mb .mb-cookall.on { opacity: 1; } .mb-cookall svg { width: 14px; height: 14px; } .mb-cook { width: 24px; height: 24px; } .mb-cook svg { width: 15px; height: 15px; } }
 
 /* The day on a phone, redesigned 2026-10-31 (Storm: "no wasted space, everything visible and easily editable"):
  * the day's date is already in the top bar, so no day header; meal cards sit close; a meal with no name is just

@@ -163,7 +163,7 @@ App.plan = {
     // lists, the dropdown options, who's eating) is reused for 90 s between redraws (App.setView drops it).
     const phone = (typeof loadPyodide === "function" || !!window.__PHONE_PY);
     const S = phone && this._static && Date.now() - this._static.at < 90000 ? this._static : null;
-    const [weeks, recipesRes, ingredientsRes, ob, ol, od, todayDay, membersRes] = await Promise.all([
+    const [weeks, recipesRes, ingredientsRes, ob, ol, od, todayDay, membersRes, bulkRes] = await Promise.all([
       Promise.all(wss.map(w => App.api(`/api/board?week=${w}`))),
       S ? S.recipes : App.api("/api/recipes"),
       S ? S.ingredients : App.api("/api/ingredients"),
@@ -174,9 +174,12 @@ App.plan = {
       // so it's anchored to today, not to the week on screen
       this._date === today ? Promise.resolve(day) : App.api(`/api/board/day/${today}`),
       S ? S.members : App.api("/api/household/members").catch(() => ({ members: [] })),
+      S ? S.pots : App.api("/api/bulk").catch(() => ({ items: [] })),
     ]);
+    if (App.state.view !== "plan") return false;                    // tapped on to another screen while this loaded
     if (soft && (this._saveSeq || 0) !== saved0) return false;      // (it would paint the week as it was BEFORE the save)
-    if (phone && !S) this._static = { at: Date.now(), recipes: recipesRes, ingredients: ingredientsRes, ob, ol, od, members: membersRes };
+    if (phone && !S) this._static = { at: Date.now(), recipes: recipesRes, ingredients: ingredientsRes, ob, ol, od, members: membersRes, pots: bulkRes };
+    this._pots = (bulkRes.items || []).filter(i => Object.keys(i.have || {}).length);   // made in bulk, some left
     this._members = (membersRes.members || []).filter(m => m.active !== false);
     // The list is for the week you SHOP for: normally the coming one
     // (reup day is Sunday, so on Saturday the week on screen is the one
@@ -419,6 +422,7 @@ App.plan = {
       weekFor: (key) => self._wkOf(key.split(":")[0]),
       members: () => self._members || [],
       optionsFor: (meal) => self._options[meal] || [],
+      pots: () => self._pots || [],
       optionsListId: (meal) => `plan-opts-${meal}`,
       focusNextMeal: (fromKey) => self._focusNextMeal(fromKey),
       hideOption: async (meal, item) => {
@@ -707,10 +711,10 @@ App.plan = {
   },
 
   async _statsFor(blocksList) {
-    const blocks = {};
-    blocksList.forEach(b => { blocks[b.key] = b.knownRows(); });
+    const blocks = {}, ctxs = {};
+    blocksList.forEach(b => { blocks[b.key] = b.knownRows(); ctxs[b.key] = b.ctx(); });
     try {
-      const res = await App.api("/api/nutrition/preview-batch", { method: "POST", body: { blocks } });
+      const res = await App.api("/api/nutrition/preview-batch", { method: "POST", body: { blocks, ctxs } });
       blocksList.forEach(b => { const p = res.blocks[b.key]; b.applyPreview(p && p.rows.length ? p : null); });
     } catch (e) { /* the numbers follow on the next change */ }
     this._paintDayTotals(true);
@@ -721,7 +725,7 @@ App.plan = {
     const dates = weekMode ? this._week.dates : [this._date];
     // The shopping list is part of the screen, every day, not a drawer you
     // fetch on Saturday -- it only goes away if it's deliberately hidden.
-    if (!this._listTouched) this._listOpen = true;
+    if (!this._listTouched) this._listOpen = !App.isPhone();   // a phone opens on the meals (App.autoList)
     const host = this._host();
     this._blocks = [];
 
@@ -886,10 +890,10 @@ App.plan = {
   /* One request for all 21 blocks on load instead of 21 -- each block
    * still refreshes itself singly while you type. */
   async _refreshAllStats() {
-    const blocks = {};
-    this._blocks.forEach(b => { blocks[b.key] = b.knownRows(); });
+    const blocks = {}, ctxs = {};
+    this._blocks.forEach(b => { blocks[b.key] = b.knownRows(); ctxs[b.key] = b.ctx(); });
     let res;
-    try { res = await App.api("/api/nutrition/preview-batch", { method: "POST", body: { blocks } }); }
+    try { res = await App.api("/api/nutrition/preview-batch", { method: "POST", body: { blocks, ctxs } }); }
     catch (e) { return; }
     const before = JSON.stringify(this._blocks.map(b => b.totals));
     this._blocks.forEach(b => {
@@ -957,7 +961,7 @@ App.plan = {
         : perPerson.map(t => `${t.name} ${Math.round(t.calories_kcal).toLocaleString()}`).join(" · ") + " kcal";
       v.title = perPerson.map(t => `${t.name ? t.name + ": " : "Each: "}${Math.round(t.calories_kcal)} kcal · ${t.protein_g.toFixed(1)} g protein · ${t.fiber_g.toFixed(1)} g fiber`).join("\n");
       this._paintBars(foot, perPerson, people);
-      days[date] = { meals: mine.map(b => ({ label: b.meal ? b.meal[0].toUpperCase() + b.meal.slice(1) : "", lines: b.knownRows(), totals: b.totals, eaters: b.eaters(), servings: b.portions() })), ingredient_ids: [...new Set(mine.flatMap(b => b.knownRows().map(r => r.ingredient_id)))] };
+      days[date] = { meals: mine.map(b => ({ label: b.meal ? b.meal[0].toUpperCase() + b.meal.slice(1) : "", lines: b.knownRows(), ctx: b.ctx(), totals: b.totals, eaters: b.eaters(), servings: b.portions() })), ingredient_ids: [...new Set(mine.flatMap(b => b.knownRows().map(r => r.ingredient_id)))] };
     });
     clearTimeout(this._gapsTimer);
     this._gapsTimer = setTimeout(() => this._refreshGaps(days), now ? 0 : 400);

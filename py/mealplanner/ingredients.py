@@ -407,7 +407,7 @@ def fill_count(ingredient_id: str) -> Optional[dict]:
     changes. No record says (spinach): left alone -- a bare count then has no weight."""
     from . import fdc, nutrition
     ing = get(ingredient_id)
-    if not ing or ing.get("made") or not ing.get("fdc_id") or nutrition.count_grams(ing) is not None:
+    if not ing or ing.get("made") or not ing.get("fdc_id") or nutrition.count_grams(ing, typical=False) is not None:
         return ing
     have = ing.get("unit_conversions") or {}
     counts = set(nutrition.COUNT_UNITS) | {"large", "small"}

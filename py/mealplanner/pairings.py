@@ -38,6 +38,10 @@ PUNGENT = _rx(r"mustard|radish|arugula|wasabi|horseradish|watercress")
 FLAX = _rx(r"flax|flaxseeds?|linseeds?")
 GROUND = _rx(r"ground|meal|milled")
 TURMERIC = _rx(r"turmeric|curcuma")
+EGG = _rx(r"eggs?|egg whites?|egg yolks?")
+SOY = _rx(r"soy(?!\s*sauce)|soya|tofu|edamame|soybeans?|soy ?milk|textured vegetable protein|tvp")
+FERMENTED_SOY = _rx(r"tempeh|miso|natto|fermented")
+DAIRY_CA = _rx(r"cheese|yogurt|yoghurt|milk|kefir|paneer|ricotta|feta|cottage|tofu|tahini|almonds?")
 C_FOOD_NAMES = _rx(r"lemons?|limes?|oranges?|peppers?|tomato(?:es)?|strawberr\w+|kiwi\w*|broccoli|guava|"
                    r"cabbage|grapefruit|mango|papaya|pineapple")
 
@@ -47,14 +51,21 @@ CA_BLOCKS = 300     # mg calcium in one meal that starts to compete with iron
 A_MIN = 150         # mcg vitamin A per portion before fat matters
 FAT_ENOUGH = 5      # g fat in the meal for A / E / K / carotenoids
 PROTEIN_ZN = 15
+C_OFFSETS = 50      # mg vitamin C in the meal that partly cancels what tea / phytate take from iron
+OXALATE_CA = 100    # mg calcium from OTHER foods in the meal that binds oxalate in the gut
+VITD_MIN = 0.8      # mcg vitamin D in the meal before fat matters
+CAROTENE_MIN = 1000  # mcg beta-carotene in the meal before cooking / fat matter
 
 
 class _Item:
-    __slots__ = ("id", "name", "grams", "per100", "cat")
+    __slots__ = ("id", "name", "grams", "per100", "cat", "method", "group", "kept")
 
-    def __init__(self, ing, grams, per100):
+    def __init__(self, ing, grams, per100, st=None):
         self.id, self.name, self.grams, self.per100 = ing["id"], ing["name"], grams, per100
         self.cat = (per100.get("food_category") or "")
+        st = st or {}
+        # raw / steamed / boiled / sauteed / roasted (cooking.py); a record already cooked keeps its own
+        self.method, self.group, self.kept = st.get("method") or "raw", st.get("group"), st.get("kept") or {}
 
     def amount(self, key: str, f: float = 1.0) -> Optional[float]:
         a = label.amount_of(self.per100, key)
@@ -62,19 +73,21 @@ class _Item:
 
 
 class _Meal:
-    def __init__(self, lines: list[dict], servings: Optional[float], n_people: int):
+    def __init__(self, lines: list[dict], servings: Optional[float], n_people: int, ctx: Optional[dict] = None):
         self.f = label.portion_factor(servings, n_people)
         self.items: list[_Item] = []
         for ln in lines or []:
             ing = ingredients.get(ln.get("ingredient_id") or "")
             if not ing:
                 continue
-            per100 = nutrition.nutrients_per_100g(ing)
-            grams = nutrition.qty_to_grams(ing, ln.get("qty") or 0, ln.get("unit") or "") if ln.get("qty") else None
+            # the same cooked numbers the line's own stat shows: vitamin C after the pan, not before
+            line = {"qty": ln.get("qty") or 0, "unit": ln.get("unit") or "", "cook": ln.get("cook") or "",
+                    "note": ln.get("note") or ""}
+            grams, per100, st = nutrition.line_nutrients(ing, line, ctx) if ln.get("qty") else (None, nutrition.nutrients_per_100g(ing), None)
             if per100 and grams:
-                self.items.append(_Item(ing, grams, per100))
+                self.items.append(_Item(ing, grams, per100, st))
             else:                                  # unweighed lines still count for word rules
-                self.items.append(_Item(ing, 0.0, per100 or {}))
+                self.items.append(_Item(ing, 0.0, per100 or {}, st))
 
     def total(self, key: str) -> float:
         return sum((it.amount(key, self.f) or 0.0) for it in self.items)
@@ -88,6 +101,13 @@ class _Meal:
     def top(self, key: str, n: int = 2) -> list[_Item]:
         got = [(i.amount(key, self.f) or 0.0, i) for i in self.items]
         return [i for a, i in sorted(got, key=lambda t: -t[0])[:n] if a > 0]
+
+    def all_cooked(self, items) -> bool:
+        """True when every one of these lines is cooked (not raw): the page's own cook state."""
+        return bool(items) and all(i.method != "raw" for i in items)
+
+    def all_raw(self, items) -> bool:
+        return bool(items) and all(i.method == "raw" for i in items)
 
     def has_fat(self) -> bool:
         known = [i.amount("fat_g", self.f) for i in self.items]
@@ -127,9 +147,11 @@ def _p(id_, kind, line, detail, about, helpers=None) -> dict:
 
 
 def for_meal(lines: list[dict], servings: Optional[float] = None, n_people: int = 1,
-             owned: Optional[list[dict]] = None, today: Optional[datetime.date] = None) -> list[dict]:
-    """The pairings for one meal's lines, [{id, kind, line, detail, about, helpers}]."""
-    m = _Meal(lines, servings, n_people)
+             owned: Optional[list[dict]] = None, today: Optional[datetime.date] = None,
+             ctx: Optional[dict] = None) -> list[dict]:
+    """The pairings for one meal's lines, [{id, kind, line, detail, about, helpers}]. `ctx` is the
+    meal around them (cooking.context): whether the spinach is raw or boiled changes what applies."""
+    m = _Meal(lines, servings, n_people, ctx)
     if not m.items:
         return []
     if owned is None:
@@ -166,6 +188,55 @@ def for_meal(lines: list[dict], servings: Optional[float] = None, n_people: int 
                       "lowers iron uptake noticeably. Moving the dairy or calcium-set tofu to another meal, "
                       "or the iron-rich food to one without it, keeps both.", m.ids(iron_items) + m.ids(ca_items)))
 
+    # 2b. the new ones that depend on what else is in the meal
+    # eggs hold back the iron of the plants beside them: Cook & Monsen 1976 (egg lowered non-heme iron
+    # absorption from a meal by roughly a quarter); Hallberg & Hulthen 2000 count it as an inhibitor
+    eggs = m.named(EGG)
+    plant_iron = sum((i.amount("iron_mg", m.f) or 0.0) for i in m.items if i not in eggs)
+    if eggs and plant_iron >= 1.0:
+        out.append(_p("egg_iron", "blocked" if vitc < C_ENOUGH else "met",
+                      "Egg lowers iron absorption from the plants in the meal" if vitc < C_ENOUGH
+                      else "Egg with enough vitamin C to keep the iron coming",
+                      "Egg (yolk and white proteins) binds iron in the gut; in meal studies an egg cut the iron "
+                      "taken up from the rest of the meal by roughly a quarter. Vitamin C in the same meal "
+                      "wins most of it back, or move the egg to a meal without the beans, lentils and greens.",
+                      m.ids(eggs) + m.ids(iron_items)))
+    # soy protein inhibits non-heme iron beyond its phytate (Hurrell 1992); fermenting (tempeh, miso) breaks it down
+    soy = [i for i in m.named(SOY) if not FERMENTED_SOY.search(i.name)]
+    if soy and (iron >= IRON_MIN):
+        out.append(_p("soy_iron", "blocked" if vitc < C_ENOUGH else "met",
+                      "Soy protein holds back its own iron" if vitc < C_ENOUGH
+                      else "Soy iron with vitamin C alongside",
+                      "Soy protein lowers non-heme iron absorption on top of its phytate, so the iron in tofu, "
+                      "soy milk and edamame is taken up poorly. Vitamin C in the same meal raises it again; "
+                      "tempeh, miso and natto are fermented and block less.", m.ids(soy)))
+    # calcium eaten with oxalate binds it in the gut, so less oxalate is absorbed (Liebman & Chai 1997)
+    ox_items = m.named(OXALATE)
+    ca_other = sum((i.amount("calcium_mg", m.f) or 0.0) for i in m.items if i not in ox_items)
+    if ox_items and ca_other >= OXALATE_CA:
+        out.append(_p("ca_oxalate", "met", "Calcium in the same meal binds the oxalate",
+                      "Calcium from dairy, tofu or tahini eaten with spinach, chard or beet greens binds oxalate "
+                      "in the gut so less of it is absorbed. It is the dairy or tofu in the SAME meal that "
+                      "counts, not later in the day.", m.ids(ox_items)))
+    # vitamin D is fat soluble: absorption ~a third higher with a fat-containing meal (Dawson-Hughes 2015)
+    if m.total("vitamin_d_mcg") >= VITD_MIN:
+        vd = m.top("vitamin_d_mcg")
+        if m.has_fat():
+            out.append(_p("vitd_fat", "met", "Vitamin D with fat in the meal",
+                          "Vitamin D dissolves in fat: in a trial, a fat-containing meal raised vitamin D3 absorption "
+                          "by about a third compared with a fat-free one.", m.ids(vd)))
+        else:
+            out.append(_p("vitd_fat", "missing", "Vitamin D with almost no fat in the meal",
+                          "Vitamin D dissolves in fat: in a trial, a fat-containing meal raised vitamin D3 absorption "
+                          "by about a third compared with a fat-free one. A little oil, nuts, seeds, avocado or "
+                          "cheese in the same meal is enough.", m.ids(vd), _helpers(owned, here, rx=FAT_SRC)))
+    # beta-carotene / vitamin A raised plant-iron absorption from cereal meals (Garcia-Casal 1998): a modest tip
+    if iron >= IRON_MIN and m.total("beta_carotene_mcg") >= CAROTENE_MIN:
+        out.append(_p("carotene_iron", "tip", "Carrots, sweet potato or greens beside the iron help it too",
+                      "Beta-carotene and vitamin A raised iron absorption from rice, wheat and corn meals in a "
+                      "study of volunteers, on top of what vitamin C does. A smaller effect, but it comes free "
+                      "with the vegetables.", m.ids(m.top("beta_carotene_mcg")) + m.ids(iron_items)))
+
     # 3. tea / coffee / cocoa against iron and zinc
     inhib = m.named(INHIBITOR)
     if inhib and (iron >= 0.8 or zinc >= 1.0 or m.named(PHYTATE)):
@@ -173,6 +244,13 @@ def for_meal(lines: list[dict], servings: Optional[float] = None, n_people: int 
                       "Polyphenols and tannins bind iron and zinc in the gut; a cup of tea or coffee with a "
                       "meal can cut plant-iron absorption by well over a third. About an hour apart from "
                       "the meal avoids most of it.", m.ids(inhib) + m.ids(iron_items)))
+    # ascorbic acid prevents the dose-dependent block of polyphenols and phytates (Siegenberg 1991;
+    # Hallberg 1989): about 50 mg and up in the same meal
+    if (inhib or m.named(PHYTATE)) and iron >= IRON_MIN and vitc >= C_OFFSETS:
+        out.append(_p("c_rescue", "met", f"{round(vitc)} mg vitamin C offsets some of what blocks the iron",
+                      "Vitamin C overcomes much of the block that tea, coffee, cocoa and the phytate in beans, "
+                      "grains and nuts put on iron absorption, in proportion to how much C is in the meal "
+                      "(around 50 mg and up).", m.ids(m.named(INHIBITOR) + m.named(PHYTATE))))
 
     # 4. phytate in legumes, whole grains, nuts and seeds
     phy = m.named(PHYTATE)
@@ -198,7 +276,13 @@ def for_meal(lines: list[dict], servings: Optional[float] = None, n_people: int 
 
     # 6. oxalate
     ox = m.named(OXALATE)
-    if ox:
+    if ox and all(i.method in ("boiled",) for i in ox):
+        # boiling and draining took out part of the soluble oxalate (Chai & Liebman 2005, J Agric Food Chem)
+        out.append(_p("oxalate", "met", "Boiled and drained: part of the oxalate is gone",
+                      "Spinach, chard and beet greens hold calcium and iron bound to oxalate. Boiling and "
+                      "draining the water removed roughly a third to most of the soluble oxalate in a study "
+                      "of cooking methods (steaming and baking removed little).", m.ids(ox)))
+    elif ox:
         out.append(_p("oxalate", "tip", "Oxalate in this green locks up its own calcium and iron",
                       "Spinach, chard, beet greens and rhubarb hold most of their calcium and iron bound to "
                       "oxalate, so far less is absorbed than the label says. Kale, bok choy, collards and "
@@ -221,6 +305,19 @@ def for_meal(lines: list[dict], servings: Optional[float] = None, n_people: int 
                           "in fat, not water. Without about 3-5 g of fat in the same meal much of them passes "
                           "through; a spoon of oil, some avocado, nuts, seeds or cheese is enough.",
                           m.ids(a_items or m.top("vitamin_a_mcg")), _helpers(owned, here, rx=FAT_SRC)))
+
+    # 7b. carotenoids come out of the plant wall when it is chopped and cooked (van het Hof 2000; Gartner 1997)
+    car = [i for i in m.items if (i.amount("beta_carotene_mcg", m.f) or 0) >= CAROTENE_MIN * 0.5]
+    if car and sum((i.amount("beta_carotene_mcg", m.f) or 0) for i in m.items) >= CAROTENE_MIN:
+        if m.all_raw(car):
+            out.append(_p("carotene_cook", "tip", "Raw carrots and greens give up less beta-carotene",
+                          "Beta-carotene sits inside tough plant cells. Chopping, mashing and cooking free more of "
+                          "it, so cooked carrots, sweet potato and greens gave more absorbed carotenoid than raw "
+                          "in feeding studies, and a little fat in the same meal adds to it.", m.ids(car)))
+        elif m.all_cooked(car):
+            out.append(_p("carotene_cook", "met", "Cooked: the beta-carotene is released",
+                          "Heat and chopping free beta-carotene from the plant cells, so cooked carrots, sweet "
+                          "potato and greens give more absorbed carotenoid than raw.", m.ids(car)))
 
     # 8. calcium needs vitamin D over time
     ca_lines = [i for i in m.items if (i.amount("calcium_mg", m.f) or 0) >= 100]
@@ -274,9 +371,13 @@ def for_meal(lines: list[dict], servings: Optional[float] = None, n_people: int 
     tom = m.named(TOMATO)
     if tom:
         if m.has_fat():
-            out.append(_p("lycopene", "met", "Tomato with fat: lycopene absorbs",
+            raw_tom = m.all_raw(tom)
+            out.append(_p("lycopene", "met", "Tomato with fat: lycopene absorbs" if not raw_tom
+                          else "Raw tomato with fat: lycopene absorbs, cooked gives more",
                           "Lycopene is fat-soluble and sits locked in the cell walls. Cooking releases it, "
-                          "and fat in the same meal can multiply absorption several times over.", m.ids(tom)))
+                          "and fat in the same meal can multiply absorption several times over."
+                          + (" Raw tomato gave much less than paste in a feeding study (Gartner 1997: about "
+                             "2.5 times more from paste)." if raw_tom else ""), m.ids(tom)))
         else:
             out.append(_p("lycopene", "missing", "Tomato with no fat in the meal",
                           "Lycopene is fat-soluble and sits locked in the cell walls. Cooking releases it, "
@@ -293,7 +394,12 @@ def for_meal(lines: list[dict], servings: Optional[float] = None, n_people: int 
 
     # 14. cruciferous sulforaphane
     cru = m.named(CRUCIFER)
-    if cru:
+    if cru and m.all_raw(cru):
+        out.append(_p("sulforaphane", "met", "Raw crucifer: myrosinase is intact",
+                      "Heat inactivates myrosinase, the enzyme that makes sulforaphane from cabbage-family "
+                      "vegetables. Eaten raw, or chopped and rested before a short steam, it is all there.",
+                      m.ids(cru)))
+    elif cru:
         if m.named(PUNGENT):
             out.append(_p("sulforaphane", "met", "Crucifer with a source of active myrosinase",
                           "Heat inactivates myrosinase, the enzyme that makes sulforaphane from cabbage-family "

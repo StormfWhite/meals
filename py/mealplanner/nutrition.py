@@ -71,7 +71,7 @@ SIZE_WORDS = ("medium", "large", "small", "whole", "extra large")
 
 # the same unit, written out -- a line says "teaspoon", USDA's table says "tsp"
 UNIT_ALIASES = {"teaspoon": "tsp", "teaspoons": "tsp", "tablespoon": "tbsp", "tablespoons": "tbsp",
-                "tbs": "tbsp", "tbl": "tbsp", "tbsps": "tbsp", "tsps": "tsp", "cups": "cup", "c": "cup",
+                "tbs": "tbsp", "tbl": "tbsp", "tb": "tbsp", "tbsps": "tbsp", "tsps": "tsp", "cups": "cup", "c": "cup",
                 "t": "tsp", "ounce": "oz", "ounces": "oz", "pound": "lb", "pounds": "lb", "lbs": "lb",
                 "gram": "g", "grams": "g", "gr": "g", "kilogram": "kg", "kilograms": "kg", "kgs": "kg",
                 "blocks": "block", "fluid ounce": "fl oz", "fluid ounces": "fl oz", "floz": "fl oz",
@@ -97,11 +97,18 @@ _WORD_NUMS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five"
               "dozen": 12, "a dozen": 12, "half a dozen": 6, "half dozen": 6}
 
 
+_SIZE = r"(\d+(?:\.\d+)?)\s*-?\s*(oz|ounces?|ml|g)\b\.?"
+# "(14 oz) can", "14-oz can", "14oz can", or "can (14 oz)"
+_SIZED_CAN = re.compile(rf"^(?:\(?\s*{_SIZE}\s*\)?\s*-?\s*(?:cans?|tins?)\b|(?:cans?|tins?)\s*\(\s*{_SIZE}\s*\))")
+
+
 def parse_amount(text: str) -> Optional[tuple[float, str]]:
     """How an amount gets written -> (qty, unit). "1/2 cup", "1 1/2 cups", "½ cup", "1½ tbsp",
     "half a cup", "a dozen", "2 dozen eggs", "2 cups of spinach", "2-3 carrots" (the middle),
     "3" (unit ""), "1 banana" (unit "banana" -- qty_to_grams knows it's a count of the food).
-    None when there's no amount in it."""
+    None when there's no amount in it. A capital T is a tablespoon, a small t a teaspoon; a can's
+    written size stays in the unit ("1 (14 oz) can" -> "14oz can")."""
+    big_t = bool(re.search(r"(?<![A-Za-z])T(?![A-Za-z])", str(text or "")))
     t = re.sub(r"\s+", " ", str(text or "").strip().lower())
     for ch, v in _FRACTIONS.items():                       # "1½" -> "1 .5", "½" -> ".5"
         t = t.replace(ch, f" {v} ")
@@ -140,12 +147,19 @@ def parse_amount(text: str) -> Optional[tuple[float, str]]:
         qty, rest = qty * 12, m.group(1)
     rest = re.sub(r"^(?:x|×|\*)\s*", "", rest)
     rest = re.sub(r"^(?:a|an)\s+", "", rest)                # "half a cup"
+    sized = _SIZED_CAN.match(rest)
+    if sized:
+        n, u = sized.group(1) or sized.group(3), sized.group(2) or sized.group(4)
+        u = "oz" if u.startswith(("oz", "ounce")) else u
+        return (qty, f"{n}{u} can") if qty > 0 else None
     unit = re.split(r"\s+of\b|,|\(", rest)[0].strip(" .")   # "2 cups of spinach", "1 cup (chopped)"
     if unit.startswith("fl ") or unit.startswith("fluid "):
         unit = "fl oz"
     elif unit:
         two = " ".join(unit.split()[:2])
         unit = two if two in UNIT_ALIASES or two in SIZE_WORDS else unit.split()[0]
+    if unit == "t" and big_t:
+        unit = "tbsp"
     return (qty, unit) if qty > 0 else None
 
 
@@ -166,18 +180,25 @@ def _names_the_food(ingredient: dict, unit: str) -> bool:
     return bool(unit) and _stem(unit) in words
 
 
-def count_grams(ingredient: dict) -> Optional[float]:
-    """What one of it weighs -- None when nothing says (spinach has no "one")."""
+def count_grams(ingredient: dict, typical: bool = True) -> Optional[float]:
+    """What one of it weighs -- None when nothing says (spinach has no "one"). typical: a fruit or
+    vegetable nobody has weighed yet counts as a usual one (packs.ONE)."""
     conversions = {UNIT_ALIASES.get(u, u): g for u, g in (ingredient.get("unit_conversions") or {}).items()}
     got = next((conversions[u] for u in COUNT_UNITS if u in conversions), None)
     if got is None and "slice" in conversions and SLICE_COUNTED.search(ingredient.get("name") or ""):
         got = conversions["slice"]
+    if got is None and typical:
+        got = packs.one(ingredient.get("name") or "")
     return got
 
 
 def qty_to_grams(ingredient: dict, qty: float, unit: str) -> Optional[float]:
-    unit = (unit or "").strip().lower()
+    unit = (unit or "").strip()
+    unit = "tbsp" if unit == "T" else unit.lower()
     unit = UNIT_ALIASES.get(unit, unit)
+    sized = re.fullmatch(r"(\d+(?:\.\d+)?)(oz|ml|g) can", unit)
+    if sized:                                   # the line says how big its can is
+        return qty * float(sized.group(1)) * {"oz": WEIGHTS_G["oz"], "ml": 1.0, "g": 1.0}[sized.group(2)]
     if unit == "g":
         return qty
     if unit in WEIGHTS_G:
@@ -198,8 +219,8 @@ def qty_to_grams(ingredient: dict, qty: float, unit: str) -> Optional[float]:
                                    or _names_the_food(ingredient, unit)):
         # "2 eggs", "3 onions", "1 banana", "2 medium": a count weighs what one of them weighs
         grams_per_unit = count_grams(ingredient)
-        if grams_per_unit is not None and unit in ("large", "small", "extra large") and "medium" in conversions \
-                and grams_per_unit == conversions.get("medium"):
+        if grams_per_unit is not None and unit in ("large", "small", "extra large") \
+                and grams_per_unit == conversions.get("medium", packs.one(ingredient.get("name") or "")):
             grams_per_unit *= {"large": 1.25, "small": 0.75, "extra large": 1.45}[unit]   # only a medium is known
     if grams_per_unit is None:
         # "a bunch of parsley", "3 packets" of yeast: the usual package (packs.py)
@@ -223,6 +244,19 @@ def _add_into(totals: dict, per100: dict, factor: float) -> None:
         vitamins[k] = vitamins.get(k, 0.0) + v * factor
 
 
+def line_nutrients(ing: dict, item: dict, ctx: Optional[dict] = None) -> tuple[Optional[float], Optional[dict], Optional[dict]]:
+    """(grams as listed, per-100 g after cooking, the cook state) for one meal line. The grams are
+    what the line says (raw / dry as bought); cooking only moves the vitamins and minerals
+    (cooking.py: USDA retention factors), so every sum of lines goes through here and agrees."""
+    grams = qty_to_grams(ing, item["qty"], item["unit"])
+    per100 = nutrients_per_100g(ing)
+    if per100 is None:
+        return grams, None, None
+    from . import cooking
+    per100, st = cooking.apply(ing, per100, item, ctx)
+    return grams, per100, st
+
+
 def recipe_totals(recipe: dict, ingredients_by_id: dict) -> dict:
     """Sum of every ingredient's nutrients, scaled by quantity.
 
@@ -234,14 +268,15 @@ def recipe_totals(recipe: dict, ingredients_by_id: dict) -> dict:
     totals: dict = {k: 0.0 for k in NUTRIENT_KEYS}
     totals["vitamins"] = {}
     unknown: list[str] = []
+    from . import cooking
+    ctx = cooking.context(recipe)
 
     for item in recipe.get("ingredients", []):
         ing = ingredients_by_id.get(item["ingredient_id"])
         if ing is None:
             unknown.append(item["ingredient_id"])
             continue
-        grams = qty_to_grams(ing, item["qty"], item["unit"])
-        per100 = nutrients_per_100g(ing)
+        grams, per100, _ = line_nutrients(ing, item, ctx)
         if grams is None or per100 is None:
             unknown.append(ing["id"])
             continue
@@ -254,7 +289,7 @@ def recipe_totals(recipe: dict, ingredients_by_id: dict) -> dict:
     return {"total": totals, "per_serving": per_serving, "unknown_ingredients": unknown}
 
 
-def preview_totals(rows: list[dict], ingredients_by_id: dict) -> dict:
+def preview_totals(rows: list[dict], ingredients_by_id: dict, ctx: Optional[dict] = None) -> dict:
     """Live nutrition for a *draft* ingredient list that hasn't been saved
     as a recipe yet -- same math as recipe_totals, reused rather than
     duplicated, just returning a per-row breakdown alongside the sum so the
@@ -266,22 +301,22 @@ def preview_totals(rows: list[dict], ingredients_by_id: dict) -> dict:
         row_totals: dict = {k: 0.0 for k in NUTRIENT_KEYS}
         row_totals["vitamins"] = {}
         ing = ingredients_by_id.get(item["ingredient_id"])
+        cook = None
         if ing is not None:
-            grams = qty_to_grams(ing, item["qty"], item["unit"])
-            per100 = nutrients_per_100g(ing)
+            grams, per100, cook = line_nutrients(ing, item, ctx)
             if grams is not None and per100 is not None:
                 _add_into(row_totals, per100, grams / 100.0)
                 _add_into(totals, per100, grams / 100.0)
-        per_row.append({"ingredient_id": item["ingredient_id"], **row_totals})
+        per_row.append({"ingredient_id": item["ingredient_id"], **row_totals, "cook": cook})
     return {"rows": per_row, "total": totals}
 
 
-def preview_batch(blocks: dict[str, list[dict]], ingredients_by_id: dict) -> dict:
+def preview_batch(blocks: dict[str, list[dict]], ingredients_by_id: dict, ctxs: Optional[dict] = None) -> dict:
     """`preview_totals` for many draft lists at once, keyed however the
     caller likes. The week view has 21 meal blocks on screen at once, and
     one request that reads `ingredients.json` once beats 21 that each read
     it again -- the math itself is untouched."""
-    return {key: preview_totals(rows, ingredients_by_id) for key, rows in blocks.items()}
+    return {key: preview_totals(rows, ingredients_by_id, (ctxs or {}).get(key)) for key, rows in blocks.items()}
 
 
 def totals_for_slot(recipe: dict, slot: dict, ingredients_by_id: dict) -> dict:
@@ -290,6 +325,8 @@ def totals_for_slot(recipe: dict, slot: dict, ingredients_by_id: dict) -> dict:
     ingredient list when present, without ever touching the saved recipe."""
     overrides = slot.get("ingredient_overrides")
     effective = {**recipe, "ingredients": overrides} if overrides else recipe
+    if slot.get("cook_all"):                     # the meal's own "all cooked" button (cooking.py)
+        effective = {**effective, "cook_all": slot["cook_all"]}
     return recipe_totals(effective, ingredients_by_id)
 
 

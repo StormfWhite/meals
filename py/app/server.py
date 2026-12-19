@@ -41,6 +41,19 @@ app = FastAPI(title="Meal Planner")
 _STAMPED = ("board", "recipes", "ingredients", "groceries", "stock", "household", "bangers", "places", "routines")
 
 
+@app.get("/api/planning")
+def planning():
+    """Is it the calendar's "plan for farmer's market/week" right now? schedwise (on jorm) keeps the events."""
+    try:
+        events = json.loads((Path.home() / ".local/share/schedwise/events.json").read_text())["events"]
+        now = datetime.datetime.now().astimezone()
+        return {"now": any(str(e.get("summary", "")).lower().startswith("plan for farmer")
+                           and datetime.datetime.fromisoformat(e["start"]) <= now < datetime.datetime.fromisoformat(e["end"])
+                           for e in events if not e.get("all_day"))}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"now": False}
+
+
 @app.get("/api/stamp")
 def stamp():
     """Newest change time across the plan's data files -- the laptop page polls this so edits the
@@ -284,7 +297,8 @@ def get_ingredients(q: Optional[str] = None):
         catalog.merge_duplicates()
     except Exception as e:     # noqa: BLE001 - the catalog must still load
         print(f"merging duplicate ingredients failed: {e}")
-    return {"ingredients": ingredients.list_ingredients(q)}
+    # count_g: what one of it weighs, so a bare "3" beside "parsnips" reads as three of them, not 3 g
+    return {"ingredients": [{**i, "count_g": nutrition.count_grams(i)} for i in ingredients.list_ingredients(q)]}
 
 
 @app.get("/api/ingredients/fdc-search")
@@ -473,6 +487,7 @@ class RecipeIngredient(BaseModel):
     unit: str
     note: str = ""  # free-text per-line note ("very ripe", "from the market") — never parsed
     group: str = ""  # which part of the recipe the line belongs to ("Cashew cheese"); "" = the main part. Display only
+    cook: str = ""  # raw / steamed / boiled / sauteed / roasted when someone tapped the line's icon; "" = worked out (cooking.py)
 
 
 class RecipeBody(BaseModel):
@@ -893,6 +908,20 @@ def put_slot_eaters(week: str, slot_key: str, body: SlotEatersBody):
         raise HTTPException(404, "plan the meal first")
 
 
+class SlotCookBody(BaseModel):
+    cook_all: bool = False
+
+
+@app.put("/api/board/{week}/slots/{slot_key}/cook")
+def put_slot_cook(week: str, slot_key: str, body: SlotCookBody):
+    """The meal's own "all cooked" button: every line without its own tap counts as cooked its usual
+    way (cooking.py) -- or back to working each line out."""
+    try:
+        return board.set_slot_extra(week, slot_key, cook_all="cooked" if body.cook_all else None)
+    except KeyError:
+        raise HTTPException(404, "plan the meal first")
+
+
 @app.put("/api/board/{week}/slots/{slot_key}/fresh")
 def put_slot_fresh(week: str, slot_key: str, body: SlotFreshBody):
     """Cook it fresh even though servings of it are put away -- or go back to eating those."""
@@ -1082,6 +1111,7 @@ def nutrition_week(week: Optional[str] = None, member_id: Optional[str] = None):
 
 
 class GapMeal(BaseModel):
+    ctx: dict = {}                        # {recipe_id, name, cook_all}: the meal the lines are judged in (cooking.py)
     label: str = ""                       # Breakfast / Lunch / Dinner, for the day's pairings
     lines: list[dict] = []                # {ingredient_id, qty, unit}: what pairings.py judges
     totals: dict = {}
@@ -1114,6 +1144,8 @@ class LineBody(BaseModel):
     ingredient_id: str
     qty: float
     unit: str = ""
+    cook: str = ""                        # the line's tapped raw/cooked state ("" = worked out)
+    ctx: dict = {}                        # {recipe_id, name, cook_all}
     eaters: Optional[list[str]] = None
     servings: Optional[float] = None
     meal_lines: list[dict] = []
@@ -1122,13 +1154,15 @@ class LineBody(BaseModel):
 @app.post("/api/nutrition/line")
 def nutrition_line(body: LineBody):
     """The full label for one meal line + the pairings about it (the popout under the kcal number)."""
-    from mealplanner import label, pairings
-    got = label.for_ingredient_id(body.ingredient_id, body.qty, body.unit, body.eaters, body.servings)
+    from mealplanner import cooking, label, pairings
+    ctx = cooking.context_from_request(body.ctx)
+    got = label.for_ingredient_id(body.ingredient_id, body.qty, body.unit, body.eaters, body.servings, body.cook, ctx)
     if got is None:
         raise HTTPException(404, "no nutrition for that line")
     try:
-        lines = body.meal_lines or [{"ingredient_id": body.ingredient_id, "qty": body.qty, "unit": body.unit}]
-        got["pairings"] = [p for p in pairings.for_meal(lines, body.servings, len(got["people"]) or 1)
+        lines = body.meal_lines or [{"ingredient_id": body.ingredient_id, "qty": body.qty, "unit": body.unit,
+                                     "cook": body.cook}]
+        got["pairings"] = [p for p in pairings.for_meal(lines, body.servings, len(got["people"]) or 1, ctx=ctx)
                            if body.ingredient_id in p["about"]]
     except Exception:                     # a pairing hint must never hide the label
         got["pairings"] = []
@@ -1192,28 +1226,32 @@ def side_undismiss(body: SideDismissBody):
 
 class PreviewBody(BaseModel):
     rows: list[RecipeIngredient] = []
+    ctx: dict = {}                        # {recipe_id, name, cook_all}: what raw/cooked is judged against
 
 
 @app.post("/api/nutrition/preview")
 def preview_nutrition(body: PreviewBody):
     """Live nutrition for a draft ingredient list that hasn't been saved as
     a recipe yet -- the meal editor calls this on every row edit."""
+    from mealplanner import cooking
     by_id = ingredients.by_id()
     rows = [r.model_dump() for r in body.rows]
-    return bulk.with_inside(nutrition.preview_totals(rows, by_id), rows, by_id)
+    return bulk.with_inside(nutrition.preview_totals(rows, by_id, cooking.context_from_request(body.ctx)), rows, by_id)
 
 
 class PreviewBatchBody(BaseModel):
     blocks: dict[str, list[RecipeIngredient]] = {}
+    ctxs: dict[str, dict] = {}            # per block, as PreviewBody.ctx
 
 
 @app.post("/api/nutrition/preview-batch")
 def preview_nutrition_batch(body: PreviewBatchBody):
     """One request for every meal block on screen -- the week view draws 21
     of them and would otherwise fire 21 separate previews on load."""
+    from mealplanner import cooking
     blocks = {key: [r.model_dump() for r in rows] for key, rows in body.blocks.items()}
     by_id = ingredients.by_id()
-    out = nutrition.preview_batch(blocks, by_id)
+    out = nutrition.preview_batch(blocks, by_id, {k: cooking.context_from_request(c) for k, c in body.ctxs.items()})
     return {"blocks": {k: bulk.with_inside(v, blocks[k], by_id) for k, v in out.items()}}
 
 

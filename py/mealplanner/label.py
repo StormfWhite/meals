@@ -73,15 +73,32 @@ def _fmt(v: float) -> float:
     return round(v, 1) if abs(v) < 10 else round(v)
 
 
-def for_line(ing: dict, qty: float, unit: str, eaters: Optional[list] = None,
-             servings: Optional[float] = None) -> Optional[dict]:
-    """{name, description, grams, rows:[...]} for `qty unit` of the ingredient, or None when it
-    has no nutrition or the amount can't be weighed."""
-    per100 = nutrition.nutrients_per_100g(ing)
-    if not per100:
+# what a cooked line says it lost, in words: the nutrients people ask about, most useful first
+_KEPT_NAMES = [("vitamin_c_mg", "vitamin C"), ("folate_mcg", "folate"), ("thiamin_mg", "thiamin (B1)"),
+               ("vitamin_b6_mg", "vitamin B6"), ("potassium_mg", "potassium"), ("riboflavin_mg", "riboflavin (B2)"),
+               ("iron_mg", "iron"), ("calcium_mg", "calcium"), ("magnesium_mg", "magnesium")]
+
+
+def cook_note(st: Optional[dict]) -> Optional[dict]:
+    """{method, source, group, locked, lost: ["vitamin C -45%", ...]} for the popout's one line."""
+    if not st or not st.get("applies"):
         return None
-    grams = nutrition.qty_to_grams(ing, qty, unit)
-    if not grams:
+    lost = []
+    for key, word in _KEPT_NAMES:
+        share = (st.get("kept") or {}).get(key)
+        if share is not None and share <= 0.95:
+            lost.append(f"{word} -{round((1 - share) * 100)}%")
+    return {"method": st["method"], "source": st["source"], "group": st["group"], "locked": bool(st.get("locked")),
+            "lost": lost[:4]}
+
+
+def for_line(ing: dict, qty: float, unit: str, eaters: Optional[list] = None,
+             servings: Optional[float] = None, cook: str = "", ctx: Optional[dict] = None) -> Optional[dict]:
+    """{name, description, grams, rows:[...]} for `qty unit` of the ingredient, or None when it
+    has no nutrition or the amount can't be weighed. `cook` is the line's own tapped state and
+    `ctx` the meal around it (cooking.context): a cooked line shows its cooked vitamins."""
+    grams, per100, st = nutrition.line_nutrients(ing, {"qty": qty, "unit": unit, "cook": cook}, ctx)
+    if not per100 or not grams:
         return None
     ppl = gaps.people()
     pf = portion_factor(servings, len(ppl))
@@ -110,9 +127,10 @@ def for_line(ing: dict, qty: float, unit: str, eaters: Optional[list] = None,
         rows.append(row)
     return {"name": ing["name"], "description": per100.get("description") or "", "grams": round(grams),
             "portions": servings or 1, "people": [{"name": p["name"]} for p, _ in who if p["name"]],
-            "rows": rows}
+            "cook": cook_note(st), "rows": rows}
 
 
-def for_ingredient_id(ingredient_id: str, qty: float, unit: str, eaters=None, servings=None) -> Optional[dict]:
+def for_ingredient_id(ingredient_id: str, qty: float, unit: str, eaters=None, servings=None,
+                      cook: str = "", ctx: Optional[dict] = None) -> Optional[dict]:
     ing = ingredients.get(ingredient_id)
-    return for_line(ing, qty, unit, eaters, servings) if ing else None
+    return for_line(ing, qty, unit, eaters, servings, cook, ctx) if ing else None

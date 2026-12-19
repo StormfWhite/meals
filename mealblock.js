@@ -53,6 +53,11 @@ const MB_PEOPLE = '<circle cx="9" cy="8" r="3.5"/><path d="M2 20a7 7 0 0 1 14 0"
 // making it in bulk: stacked containers
 const MB_BULK = '<rect x="4" y="3" width="16" height="6" rx="1.5"/><rect x="4" y="11" width="16" height="4" rx="1.5"/><rect x="4" y="17" width="16" height="4" rx="1.5"/>';
 const MB_FLAME = '<path d="M12 22a7 7 0 0 0 7-7c0-4-3-6-4-10-2 2-3 4-3 6-1-1-2-2-2-4-2 2-5 5-5 8a7 7 0 0 0 7 7Z"/>';
+const MB_LEAF = '<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.5 19 2c1 2 2 4.2 2 8 0 5.5-4.8 10-10 10Z"/><path d="M2 21c0-3 1.9-5.3 5-6"/>';
+// a line's raw/cooked icon: "" (worked out) -> raw -> steamed -> boiled -> sauteed -> roasted -> back (cooking.py TAP_CYCLE)
+const MB_COOK_CYCLE = ["", "raw", "steamed", "boiled", "simmered", "sauteed", "roasted"];   // boiled = drained; simmered = in the soup you eat
+const MB_COOK_WHY = { tap: "you set it", meal: "the meal's cooked button", words: "its name or note says so",
+  steps: "the recipe's steps say so", "meal type": "from the kind of dish it is", food: "the usual for this food" };
 const MB_WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 
 App.mealBlock = {
@@ -72,6 +77,7 @@ App.mealBlock = {
           ${index ? '<span class="mb-also" title="A second meal at this slot">+</span>' : App.icon(MB_ICONS[meal])}
           <span class="mb-label">${index ? "Also" : MB_LABELS[meal]}</span>
           <button class="mb-who" hidden></button>
+          <button class="mb-cookall" hidden></button>
           <span class="mb-total num"></span>
         </header>
         <div class="mb-name-row">
@@ -100,13 +106,25 @@ App.mealBlock = {
       doneOnFocus: (input) => !!input.value.trim(),
       // this meal's usual ones first (learned order), then every other saved meal
       local: () => {
-        const own = host.optionsFor(meal).slice();
+        // what's been made in bulk and is still there comes first: picking one eats from it
+        const pots = host.pots().map(p => ({ name: p.name, pot: true,
+          reason: Object.entries(p.have).map(([where, h]) => `${where} · ${h.text}`).join(", ") }));
+        const made = new Set(pots.map(p => p.name.toLowerCase()));
+        const own = host.optionsFor(meal).filter(o => !made.has((o.name || "").toLowerCase()));
         const have = new Set(own.map(o => (o.name || "").toLowerCase()));
-        return own.concat((host.recipes || []).filter(r => r.name && !r.hide_suggest && !have.has((r.name || "").toLowerCase()))
+        return pots.concat(own, (host.recipes || []).filter(r => r.name && !r.hide_suggest && !have.has((r.name || "").toLowerCase()) && !made.has(r.name.toLowerCase()))
           .map(r => ({ name: r.name, recipe_id: r.id })));
       },
-      onDelete: (item) => host.hideOption(meal, item),
+      onDelete: (item) => item.pot ? null : host.hideOption(meal, item),
+      onPick: (item) => { if (item.pot) setTimeout(() => eatFromPot().catch(err => App.toast(err.message)), 0); },
     });
+    const eatFromPot = async () => {
+      markDirty();
+      await commit();                     // the meal has to be planned before it can take from the pot
+      host.onWeekChanged(await App.api(`/api/board/${host.weekFor(key)}/slots/${key}/take`, { method: "PUT", body: { text: "" } }));
+      draw();
+      refreshStats();
+    };
     // Enter / Tab finish a meal name that's been started ("eggpl" -> "Eggplant parm"), never swap one
     nameInput.addEventListener("keydown", (e) => {
       if ((e.key !== "Enter" && e.key !== "Tab") || e.shiftKey) return;
@@ -159,7 +177,19 @@ App.mealBlock = {
       if (!ing) return null;
       const amt = _mbParseAmount(r.amount);
       if (!amt || !amt.qty) return null;
-      return { ingredient_id: ing.id, qty: amt.qty, unit: _mbUnit(amt, ing) };
+      const cook = (r.el && r.el.dataset.cook) || r.cook || "";
+      return cook ? { ingredient_id: ing.id, qty: amt.qty, unit: _mbUnit(amt, ing), cook }
+                  : { ingredient_id: ing.id, qty: amt.qty, unit: _mbUnit(amt, ing) };
+    };
+
+    // what raw / cooked is judged against: this meal's name, recipe (its steps) and "all cooked" switch
+    const cookAllOf = () => (slot() && slot().cook_all) || "";
+    const ctx = () => {
+      const r = recipeByName(nameInput.value);
+      const c = { name: nameInput.value.trim() };
+      if (r) c.recipe_id = r.id;
+      if (cookAllOf()) c.cook_all = cookAllOf();
+      return c;
     };
 
     const knownRows = () => readRows().map(priceable).filter(Boolean);
@@ -247,6 +277,7 @@ App.mealBlock = {
       sources = entry || null;
       if (wasServed !== !!(sources && sources.served) && lastPreview) { applyPreview(lastPreview); host.onStatsChanged(); }
       drawWho();
+      drawCookAll();
       el.classList.toggle("served", !!(sources && sources.served));
       Array.from(rowsWrap.children).forEach(markDestination);
       drawLink();
@@ -261,11 +292,20 @@ App.mealBlock = {
           <input class="mb-ing" placeholder="ingredient" spellcheck="false" autocomplete="off" value="${item ? App.esc(ing ? ing.name : "") : ""}">
           <input class="mb-amt num" placeholder="amt" value="${item ? App.esc(_mbFormatAmount(item.qty, item.unit)) : ""}">
           <input class="mb-note ${item && item.note ? "has-note" : ""}" placeholder="…" title="Note" value="${item ? App.esc(item.note || "") : ""}">
+          <button class="mb-cook" hidden tabindex="-1"></button>
           <span class="mb-stat num"></span>
           <button class="icon-btn mb-row-x" title="Remove line" tabindex="-1">${App.icon('<path d="M18 6 6 18M6 6l12 12"/>')}</button>
         </div>
       `);
       row.dataset.group = (item && item.group) || "";
+      row.dataset.cook = (item && item.cook) || "";          // only what was tapped; the rest is worked out by the server
+      row.querySelector(".mb-cook").addEventListener("click", () => {
+        const at = MB_COOK_CYCLE.indexOf(row.dataset.cook);
+        row.dataset.cook = MB_COOK_CYCLE[(at + 1) % MB_COOK_CYCLE.length];
+        markDirty();
+        commit().catch(() => {});
+        refreshStats();
+      });
       const note = row.querySelector(".mb-note");
       note.addEventListener("input", () => note.classList.toggle("has-note", note.value.trim() !== ""));
       markDestination(row);
@@ -273,9 +313,10 @@ App.mealBlock = {
       // the kcal number opens the ingredient's full nutrition + absorption pairings
       const statBtn = row.querySelector(".mb-stat");
       statBtn.addEventListener("click", () => {
-        const q = priceable({ name: row.querySelector(".mb-ing").value.trim(), amount: row.querySelector(".mb-amt").value.trim() });
+        const q = priceable({ name: row.querySelector(".mb-ing").value.trim(), amount: row.querySelector(".mb-amt").value.trim(),
+          cook: row.dataset.cook || "" });          // the popout judges the line as it is tapped, same as its pairings
         if (!q || !statBtn.textContent) return;
-        App.nutPop.open(statBtn, { ...q, eaters: eaters(), servings: portions(), meal_lines: knownRows(),
+        App.nutPop.open(statBtn, { ...q, ctx: ctx(), eaters: eaters(), servings: portions(), meal_lines: knownRows(),
           amountText: row.querySelector(".mb-amt").value.trim() });
       });
       const removeRow = () => {
@@ -765,6 +806,7 @@ App.mealBlock = {
       servInput.value = s ? s.servings_used : (host.members().length || 1);
       el.classList.toggle("filled", !!s);
       drawRows(s ? (s.ingredient_overrides || (matchedRecipe ? matchedRecipe.ingredients : [])) : null);
+      drawCookAll();                       // needs only the slot, not the sources answer the who button waits for
       closeEd();
       drawLink();
       drawFoot();
@@ -807,6 +849,39 @@ App.mealBlock = {
       box.innerHTML = parts.map(p => `<span>${App.esc(p.name)} <i>${App.esc(p.text)}</i></span>`).join("");
     };
     let lastPreview = null;
+    /* Raw or cooked (cooking.py): a leaf or a flame beside the amount, dim while the server is working it out,
+     * solid once tapped. Foods cooking is not modelled for (dairy, oil, fruit) show nothing. */
+    const paintCook = (row, ck) => {
+      const b = row.querySelector(".mb-cook");
+      if (!ck || !ck.applies) { b.hidden = true; return; }
+      const cooked = ck.method !== "raw";
+      b.hidden = false;
+      b.disabled = !!ck.locked;
+      b.classList.toggle("cooked", cooked);
+      b.classList.toggle("tapped", !!row.dataset.cook);
+      b.innerHTML = App.icon(cooked ? MB_FLAME : MB_LEAF);
+      b.title = ck.locked ? `Already cooked (${ck.method}) — the USDA record is of the cooked food`
+        : `${cooked ? "Cooked: " + ck.method : "Raw"} — ${MB_COOK_WHY[ck.source] || ck.source} · tap to change`;
+    };
+    /* "All cooked" for the whole meal: every line without its own tap counts as cooked its usual way. */
+    const cookAllBtn = el.querySelector(".mb-cookall");
+    const drawCookAll = () => {
+      cookAllBtn.hidden = !slot();
+      const on = !!cookAllOf();
+      cookAllBtn.classList.toggle("on", on);
+      cookAllBtn.innerHTML = App.icon(MB_FLAME);
+      cookAllBtn.title = on ? "Everything here is cooked — tap to work each line out again"
+        : "Count every line as cooked (a line's own icon still wins)";
+    };
+    cookAllBtn.addEventListener("click", async () => {
+      try {
+        host.onWeekChanged(await App.api(`/api/board/${host.weekFor(key)}/slots/${key}/cook`,
+          { method: "PUT", body: { cook_all: !cookAllOf() } }));
+        drawCookAll();
+        refreshStats();
+      } catch (err) { App.toast(err.message); }
+    });
+
     const applyPreview = (preview, estimated) => {
       lastPreview = preview;
       const frac = eatenFrac();
@@ -818,19 +893,20 @@ App.mealBlock = {
           name: row.querySelector(".mb-ing").value.trim(),
           amount: row.querySelector(".mb-amt").value.trim(),
         };
-        if (!preview || !priceable(r)) { statEl.textContent = ""; statEl.title = ""; return; }
+        if (!preview || !priceable(r)) { statEl.textContent = ""; statEl.title = ""; paintCook(row, null); return; }
         const pr = preview.rows[i];
         const q = priceable(r);
         row._pv = q && pr ? { idx: i, qty: q.qty, unit: q.unit } : null;       // what this row's numbers are for (quickScale)
         i++;
         paintInside(row, pr);
+        paintCook(row, pr && pr.cook);
         statEl.textContent = pr ? _mbStat(pr, host.compact) : "";
         statEl.title = pr ? `${Math.round(pr.calories_kcal)} kcal · ${pr.protein_g.toFixed(1)} g protein · ${pr.fiber_g.toFixed(1)} g fiber` : "";
       });
       // ONE person's portion (Storm 2026-10-25: "auto split the meal nutrition for one person unless
       // the count says 1" / "if it says 2 it should split it also"): the pot over the count
       const n = portions() || eaterCount();
-      if (preview && !estimated) _mbPvSave(key, JSON.stringify(knownRows()), preview);
+      if (preview && !estimated) _mbPvSave(key, JSON.stringify([knownRows(), cookAllOf()]), preview);
       const each = totals ? scaled(totals, 1 / n) : null;
       const kcal = each ? Math.round(each.calories_kcal) : 0;
       totalEl.textContent = kcal ? `${kcal} kcal · ${each.protein_g.toFixed(0)}g P` : "";
@@ -849,7 +925,7 @@ App.mealBlock = {
       const rows = knownRows();
       if (rows.length === 0) { applyPreview(null); host.onStatsChanged(); return; }
       let preview;
-      try { preview = await App.api("/api/nutrition/preview", { method: "POST", body: { rows } }); }
+      try { preview = await App.api("/api/nutrition/preview", { method: "POST", body: { rows, ctx: ctx() } }); }
       catch (e) { return; }
       applyPreview(preview);
       host.onStatsChanged();
@@ -911,7 +987,7 @@ App.mealBlock = {
         const known = ingredientByName(r.name);
         const unit = _mbUnit(amt, known);
         const ingredient_id = await App.resolveIngredientId(r.name, unit, host.ingredients);
-        rows.push({ ingredient_id, qty: amt ? amt.qty : 0, unit, note: r.note, group: r.el.dataset.group || "" });
+        rows.push({ ingredient_id, qty: amt ? amt.qty : 0, unit, note: r.note, group: r.el.dataset.group || "", cook: r.el.dataset.cook || "" });
       }
 
       let recipe = recipeByName(name);
@@ -942,7 +1018,7 @@ App.mealBlock = {
 
       let ingredient_overrides = null;
       if (!ownRecipe) {
-        const base = (recipe.ingredients || []).map(i => ({ ingredient_id: i.ingredient_id, qty: i.qty, unit: i.unit, note: i.note || "", group: i.group || "" }));
+        const base = (recipe.ingredients || []).map(i => ({ ingredient_id: i.ingredient_id, qty: i.qty, unit: i.unit, note: i.note || "", group: i.group || "", cook: i.cook || "" }));
         if (JSON.stringify(rows) !== JSON.stringify(base)) ingredient_overrides = rows;
       }
 
@@ -1030,12 +1106,13 @@ App.mealBlock = {
     draw();
     { // the numbers this meal had last time, if its lines are the same: shown in the first frame, confirmed a moment later
       const c = _mbPv()[key];
-      if (c && c.sig === JSON.stringify(knownRows())) applyPreview(c.preview, true);
+      if (c && c.sig === JSON.stringify([knownRows(), cookAllOf()])) applyPreview(c.preview, true);
     }
 
     return {
       el, date, meal, key,
       knownRows,
+      ctx,
       applyPreview,
       refreshStats,
       redraw: draw,
@@ -1057,11 +1134,14 @@ const _MB_FRAC = { "½": .5, "⅓": 1 / 3, "⅔": 2 / 3, "¼": .25, "¾": .75, "
 const _MB_WORDS = { "half a dozen": 6, "half dozen": 6, "a couple": 2, "a few": 3, "half an": .5, "half a": .5,
   "a half": .5, "a quarter": .25, "a dozen": 12, "couple": 2, "few": 3, "half": .5, "quarter": .25, "dozen": 12,
   "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10 };
+const _MB_SIZE = String.raw`(\d+(?:\.\d+)?)\s*-?\s*(oz|ounces?|ml|g)\b\.?`;
+const _MB_SIZED_CAN = new RegExp(String.raw`^(?:\(?\s*${_MB_SIZE}\s*\)?\s*-?\s*(?:cans?|tins?)\b|(?:cans?|tins?)\s*\(\s*${_MB_SIZE}\s*\))`);
 function _mbParseAmount(text) {
   let t = String(text || "").trim().toLowerCase();
   for (const [ch, v] of Object.entries(_MB_FRAC)) t = t.split(ch).join(` ${v} `);
   t = t.replace(/\s+/g, " ").trim();
   if (!t) return null;
+  const bigT = /(?<![A-Za-z])T(?![A-Za-z])/.test(String(text));
   let qty = null, rest = "", m;
   if ((m = t.match(/^(\d+(?:\.\d+)?|\.\d+)\s*(?:-|to)\s*(\d+(?:\.\d+)?)\b\s*(.*)$/))) {
     qty = (parseFloat(m[1]) + parseFloat(m[2])) / 2; rest = m[3];
@@ -1084,12 +1164,17 @@ function _mbParseAmount(text) {
   if ((m = rest.match(/^(?:and )?(?:a half|half)\b\s*(.*)$/))) { qty += .5; rest = m[1]; }
   if ((m = rest.match(/^dozen\b\s*(.*)$/))) { qty *= 12; rest = m[1]; }
   rest = rest.replace(/^(?:x|×|\*)\s*/, "").replace(/^(?:a|an)\s+/, "");
+  if ((m = rest.match(_MB_SIZED_CAN))) {
+    const n = m[1] || m[3], u = m[2] || m[4];
+    return qty > 0 ? { qty: Math.round(qty * 1000) / 1000, unit: `${n}${/^(oz|ounce)/.test(u) ? "oz" : u} can` } : null;
+  }
   let unit = rest.split(/\s+of\b|,|\(/)[0].trim().replace(/^\.+|\.+$/g, "");
   if (/^(fl|fluid)\b/.test(unit)) unit = "fl oz";
   else if (unit) {
     const two = unit.split(/\s+/).slice(0, 2).join(" ");
     unit = ["extra large", "fl oz"].includes(two) ? two : unit.split(/\s+/)[0];
   }
+  if (unit === "t" && bigT) unit = "tbsp";
   return qty > 0 ? { qty: Math.round(qty * 1000) / 1000, unit } : null;
 }
 
@@ -1100,8 +1185,9 @@ const _MB_COUNT_UNITS = ["each", "medium", "whole", "fruit", "piece", "egg", "la
 function _mbUnit(amt, ing) {
   if (amt && amt.unit) return amt.unit;
   const conv = (ing && ing.unit_conversions) || {};
-  const counts = _MB_COUNT_UNITS.some(u => conv[u]) || (conv.slice && /\b(bread|toast|loaf|sourdough|rye|cheese)\b/i.test(ing.name || ""));
-  if (amt && counts && amt.qty < 20) return "each";
+  const counts = (ing && ing.count_g) || _MB_COUNT_UNITS.some(u => conv[u]) || (conv.slice && /\b(bread|toast|loaf|sourdough|rye|cheese)\b/i.test(ing.name || ""));
+  // nobody means 3 grams by a bare "3": with nothing else to go on it's three of them
+  if (amt && amt.qty < 20 && (counts || !ing || (ing.default_unit || "g") === "g")) return "each";
   return (ing && ing.default_unit) || "g";
 }
 
