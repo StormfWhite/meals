@@ -8,7 +8,7 @@ All counting, no judgement calls: a nutrient is LOW when the day has less of it 
 the calories eaten would predict (a day with only breakfast planned isn't "low in everything"),
 and a suggestion is a real food with its real USDA numbers, ranked by how much of the day's gaps
 one ordinary portion closes. First the foods already bought (in the pantry now, or in past
-meals), then whole foods worth buying (whole_foods.json, built by tools/build_whole_foods.py).
+meals), then whole foods worth buying (the food table, foods.py).
 Nothing processed: juices, flours, oils, sweeteners, extracts and drinks are never suggested.
 Vegetarian ("we are vegetarian"): no meat or fish, even if some was bought once. Nothing is
 ever added by itself ("just suggestions"); a food to buy goes on the list only from its + tap.
@@ -21,7 +21,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from . import household, ingredients, nutrition, sides, suggest
+from . import config, foods, household, ingredients, nutrition, sides, suggest
 
 # key, label, unit, adult daily amount (the general adult RDA/AI, the higher one where men and
 # women differ -- a household member's own targets win, see people())
@@ -65,11 +65,30 @@ _WHOLE_FOODS: Optional[list] = None
 
 
 def whole_foods() -> list[dict]:
+    """The food table's suggestable foods (foods.py), each with one person's portion."""
     global _WHOLE_FOODS
     if _WHOLE_FOODS is None:
-        p = Path(__file__).with_name("whole_foods.json")
-        _WHOLE_FOODS = json.loads(p.read_text()) if p.exists() else []
+        _WHOLE_FOODS = [{"name": f["name"], "fdc_id": f["fdc_id"], "description": f["per100"].get("description", ""),
+                         "food_category": f["per100"].get("food_category", ""), "portion": f["portion"],
+                         "grams": f["grams"], "per100": f["per100"], "portions": f["per100"].get("portions") or {},
+                         "cls": f["cls"], "flags": f["flags"]} for f in foods.suggestable()]
     return _WHOLE_FOODS
+
+
+# the share of a day each main meal usually carries: what isn't planned yet is still to come, so a
+# day with only breakfast on it isn't short of everything
+SHARE = {"breakfast": 0.25, "lunch": 0.35, "dinner": 0.40}
+
+
+def me(ppl: list[dict]) -> dict:
+    """Whose goals the gaps are measured against (Storm 2026-12-25: "mine only", on every device)."""
+    want = (config.load().get("nutrition_member") or "storm").lower()
+    return next((p for p in ppl if (p["name"] or "").lower() == want), ppl[0])
+
+
+def planned_share(meals: list[dict]) -> Optional[float]:
+    got = {(m.get("label") or "").lower() for m in meals} & set(SHARE)
+    return sum(SHARE[k] for k in got) if got else None
 
 
 def _defaults() -> dict:
@@ -124,14 +143,15 @@ def lows(meals: list[dict], ppl: list[dict]) -> Optional[list[dict]]:
     if not eats:
         return None
     out = []
+    planned = planned_share(meals)
     for key, label, unit, _ in NUTRIENTS:
         rows = []
         for p, parts, kcal in eats:
             tg, s = p["targets"], p["share"]
             have = sum(_amount(t, key) * f for t, f in parts)
-            expected = tg[key] * min(1.0, kcal / tg["calories_kcal"])
+            expected = tg[key] * (planned if planned is not None else min(1.0, kcal / tg["calories_kcal"]))
             rows.append({"name": p["name"], "ratio": have / expected if expected else 1.0,
-                         "have": have, "target": tg[key], "short": (expected - have) / s, "scale": tg[key] / s})
+                         "have": have, "target": tg[key], "short": expected - have, "scale": tg[key]})
         if key in UNMEASURED_OK and not any(r["have"] for r in rows):
             continue
         low = [r for r in rows if r["ratio"] < LOW_BELOW]
@@ -170,7 +190,6 @@ def _owned(today: datetime.date) -> list[dict]:
     """Every ingredient already bought that's a whole food with USDA numbers, with the portion
     it's usually written in."""
     uses, _ = suggest._history(today)
-    by_fdc = {f["fdc_id"]: f for f in whole_foods()}
     out = []
     for ing in ingredients.by_id().values():
         per100 = nutrition.nutrients_per_100g(ing)
@@ -178,15 +197,12 @@ def _owned(today: datetime.date) -> list[dict]:
             continue
         if not _whole(per100.get("description", ""), per100.get("food_category"), ing["name"]):
             continue
-        grams, label = None, None
-        usual = suggest._typical_amount(uses.get(ing["id"], []))
-        if usual:
-            grams = nutrition.qty_to_grams(ing, usual["qty"], usual["unit"])
-            label = usual["label"]
-        if not grams and ing.get("fdc_id") in by_fdc:
-            f = by_fdc[ing["fdc_id"]]
-            grams, label = f["grams"], f["portion"]
-        if not grams:
+        known = foods.of(ing)
+        if known:                  # one person's portion, never the pot it is usually written in ("4 lb squash")
+            if "s" not in known["flags"]:
+                continue                                  # a seasoning or a stock is not an add-on
+            grams, label = known["grams"], known["portion"]
+        else:
             grams, label = _default_portion(per100, ing["name"])
         out.append({"ingredient_id": ing["id"], "name": ing["name"], "fdc_id": ing.get("fdc_id"),
                     "per100": per100, "grams": grams, "portion": label})
@@ -222,6 +238,8 @@ def for_days(days: dict[str, dict], on_hand: Optional[set] = None,
     `have` = already bought (`in_stock` when it's in the pantry now), `buy` = whole foods
     nobody has bought yet."""
     ppl = people()
+    if len(ppl) > 1:
+        ppl = [me(ppl)]
     today = today or datetime.date.today()
     on_hand = on_hand or set()
     owned = _owned(today)
@@ -232,7 +250,7 @@ def for_days(days: dict[str, dict], on_hand: Optional[set] = None,
                for f in whole_foods()
                if f["fdc_id"] not in owned_fdc and f["name"].lower() not in owned_names]
     out = {}
-    n_people = len(ppl)
+    n_people = len(people())
 
     def pair_list(day):
         """Each meal's pairings (pairings.py): what's blocked or missing first, tips left to the popout."""

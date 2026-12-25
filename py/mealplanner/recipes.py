@@ -9,12 +9,28 @@ Nutrition is deliberately not a field here -- see nutrition.py's docstring.
 from __future__ import annotations
 
 import re
+import threading
 import time
 import uuid
 from typing import Optional
 
 from . import store
 from .paths import RECIPES_FILE
+
+
+_LOCK = threading.RLock()         # heat.py writes from its own thread
+
+
+def _locked(fn):
+    def run(*a, **k):
+        with _LOCK:
+            return fn(*a, **k)
+    return run
+
+
+def _heat_later(recipe_id: str) -> None:
+    from . import heat
+    heat.queue(recipe_id)
 
 
 def _load() -> dict:
@@ -33,6 +49,7 @@ def get(recipe_id: str) -> Optional[dict]:
     return next((r for r in _load()["recipes"] if r["id"] == recipe_id), None)
 
 
+@_locked
 def add(name: str, servings: int, ingredients: list[dict],
         tags: Optional[list[str]] = None, notes: str = "") -> dict:
     data = _load()
@@ -49,14 +66,29 @@ def add(name: str, servings: int, ingredients: list[dict],
     }
     data["recipes"].append(recipe)
     _save(data)
+    _heat_later(recipe["id"])
     return recipe
 
 
+@_locked
+def set_heat(recipe_id: str, heat: dict, asked: list) -> None:
+    """The model's answers for the lines the rules couldn't decide (heat.py)."""
+    data = _load()
+    recipe = next((r for r in data["recipes"] if r["id"] == recipe_id), None)
+    if recipe is None:
+        return
+    recipe["heat"] = {**(recipe.get("heat") or {}), **heat}
+    recipe["heat_asked"] = sorted({*(recipe.get("heat_asked") or []), *asked})
+    _save(data)
+
+
+@_locked
 def update(recipe_id: str, **fields) -> dict:
     data = _load()
     recipe = next((r for r in data["recipes"] if r["id"] == recipe_id), None)
     if recipe is None:
         raise KeyError(recipe_id)
+    before = dict(recipe)
     for key in ("name", "servings", "ingredients", "tags", "notes", "hide_suggest",
                 "source_url", "photos", "last_ingredients"):
         if key in fields and fields[key] is not None:
@@ -64,7 +96,12 @@ def update(recipe_id: str, **fields) -> dict:
     if fields.get("ingredients") is not None and fields.get("last_ingredients") is None:
         recipe["last_ingredients"] = fields["ingredients"]     # the newest list is the one just written
     recipe["updated_at"] = time.time()
+    if any(fields.get(k) is not None and fields[k] != before.get(k) for k in ("notes", "name")):
+        recipe.pop("heat", None)                # new steps or a new dish: work it out again
+        recipe.pop("heat_asked", None)
     _save(data)
+    if any(fields.get(k) is not None for k in ("ingredients", "notes", "name")):
+        _heat_later(recipe_id)
     return recipe
 
 

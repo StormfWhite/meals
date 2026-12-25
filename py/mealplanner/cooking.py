@@ -11,11 +11,12 @@ much food it is).
 
 The state of a line, first that answers wins:
   1. tap      the person tapped the line's raw/cooked icon (`line["cook"]`)
-  2. meal     the meal's own "all cooked" button (`ctx["cook_all"]`)
+  2. meal     the meal's own heat button, on or off (`ctx["cook_all"]` = "cooked" / "raw")
   3. words    the ingredient's name or note says it: "roasted", "steamed", "raw" ...
-  4. steps    the recipe's method names it: "Roast ... cauliflower" -> roasted
-  5. meal     a smoothie / salad / dip / overnight oats is eaten raw
-  6. food     dry beans, lentils, rice, pasta, grains and eggs are cooked; everything else raw
+  4. recipe   what was worked out when the recipe was saved (`recipe["heat"]`, heat.py)
+  5. steps    the recipe's method names it: "Roast ... cauliflower" -> roasted
+  6. meal     a smoothie / salad / dip / overnight oats is eaten raw
+  7. food     dry beans, lentils, rice, pasta, grains and eggs are cooked; everything else raw
 A USDA record that is ALREADY cooked ("Spinach, cooked, boiled, drained", canned beans) is never
 adjusted again -- the line reads "cooked" and keeps its numbers.
 """
@@ -59,6 +60,9 @@ _GROUP_RULES = [
      _RX(r"\b(black|white|cayenne|chili|chilli|red pepper flakes?|pepper flakes?|peppercorns?|pepper sauce|"
          r"ground pepper|onion (?:powder|salt|flakes?)|pickled|pickles?|split peas?|cornstarch|cornmeal|corn ?flour|"
          r"corn tortillas?|popcorn|corn syrup|creamed)\b|\bpepper$")),
+    ("fruit", _RX(r"\b(apples?|pears?|peach(?:es)?|plums?|apricots?|cherries|blueberries|strawberries|raspberries|"
+                  r"blackberries|bananas?|mango(?:es|s)?|pineapple|rhubarb)\b"),
+     _RX(r"\b(dried|juice|vinegar|sauce|jam|jelly|pepper)\b")),
     ("egg", _RX(r"\beggs?\b|\begg (whites?|yolks?)\b"), _RX(r"\begg ?plants?\b|\begg noodles?\b|\beggnog\b")),
 ]
 _VEG_CATEGORY = _RX(r"^vegetables and vegetable products$")       # USDA's own; branded 'Salad dressings and vegetable oils' is not
@@ -95,22 +99,29 @@ _METHOD_WORDS = [                          # earliest match in the text wins
 ]
 _RAW_CUES = _RX(r"\b(for serving|to serve|garnish|top with|sprinkle|on top|fresh)\b")
 _RAW_MEALS = _RX(r"\b(smoothie|salad|slaw|juice|drink|shake|dip|dressing|overnight oats|parfait|gazpacho|"
-                 r"ceviche|tartare|sandwich|wrap|yogurt|snack)\b")
+                 r"ceviche|tartare|sandwich|wrap|yogurt|guacamole)\b")   # not "snack": a snack can be baked
 
 # a dish named for how it is made: its lines were cooked that way unless a line says otherwise
 _COOKED_MEALS = [
     ("simmered", _RX(r"\b(soup|stew|curry|chili|chilli|dal|dhal|daal|borscht|chowder|bisque|gumbo|ragu|tagine|"
-                     r"stewed|braise[ds]?|casserole|goulash|pho|ramen|risotto|congee|porridge)\b")),
-    ("roasted", _RX(r"\b(roast(?:ed)?|bak(?:e|ed)|pie|lasagn\w*|shawarma|fries|enchilada\w*|gratin|crisp)\b")),
+                     r"stewed|braise[ds]?|casserole|goulash|pho|ramen|risotto|congee|porridge|bourguignon|geyma|gheymeh|sauce)\b")),
+    ("roasted", _RX(r"\b(roast(?:ed)?|bak(?:e|ed)|pie|lasagn\w*|shawarma|fries|enchilada\w*|gratin|crisp|granola|"
+                    r"muffins?|spanikopita|spanakopita|quiche|pizza|bread|cookies?|nachos)\b")),
     ("sauteed", _RX(r"\b(stir[- ]?fr(?:y|ied)|saut[eé]\w*|skillet|fried|scramble\w*|omelet\w*|omelette|frittata|"
-                    r"hash|pan[- ]fried|fajitas?|tacos?|burgers?|patt(?:y|ies)|fritters?)\b")),
-    ("boiled", _RX(r"\b(pasta|noodles?|spaghetti|boiled)\b")),
+                    r"hash|pan[- ]fried|fajitas?|tacos?|burgers?|patt(?:y|ies)|fritters?|kofta|kefta|meatballs?)\b")),
+    ("boiled", _RX(r"\bboiled\b")),
+    ("pasta", _RX(r"\b(pasta|noodles?|spaghetti)\b")),     # boils the pasta; what goes with it is cooked in the pan
 ]
 
 # what plain "cooked" means for each food: the way it is usually done
 _USUAL = {"greens": "sauteed", "veg": "sauteed", "roots": "roasted", "potato": "roasted",
           "sweetpotato": "roasted", "tomato": "sauteed", "lentil": "boiled", "bean": "boiled",
-          "chickpea": "boiled", "pasta": "boiled", "rice": "boiled", "grain": "boiled", "egg": "sauteed"}
+          "chickpea": "boiled", "pasta": "boiled", "rice": "boiled", "grain": "boiled", "egg": "sauteed",
+          "fruit": "roasted"}
+
+
+# never eaten raw, whatever the flame or the dish says
+_ALWAYS_COOKED = {"lentil", "bean", "chickpea", "pasta", "rice", "grain", "egg", "potato", "sweetpotato"}
 
 
 @lru_cache(maxsize=1)
@@ -223,7 +234,8 @@ def context(recipe: Optional[dict] = None, name: str = "", tags=None, cook_all: 
     and its own "all cooked" switch."""
     r = recipe or {}
     ctx = {"name": name or r.get("name") or "", "tags": list(tags if tags is not None else r.get("tags") or []),
-           "notes": notes or r.get("notes") or "", "cook_all": cook_all or r.get("cook_all") or None}
+           "notes": notes or r.get("notes") or "", "cook_all": cook_all or r.get("cook_all") or None,
+           "heat": r.get("heat") or {}}          # worked out when the recipe was saved (heat.py)
     ctx["_sent"] = _sentences(ctx["notes"])
     return ctx
 
@@ -254,12 +266,20 @@ def state(line: dict, ing: dict, per100: dict, ctx: Optional[dict] = None) -> di
     tap = (line or {}).get("cook") or ""
     if tap in METHODS:
         return {"method": tap, "source": "tap", "group": group, "applies": True, "locked": False}
-    if ctx.get("cook_all"):
-        return {"method": _usual(group, "cooked") if ctx["cook_all"] == "cooked" else ctx["cook_all"],
-                "source": "meal", "group": group, "applies": True, "locked": False}
+    switch = ctx.get("cook_all")                 # the meal's flame: on ("cooked") or off ("raw")
+    if switch:
+        # off cannot un-cook what nobody eats raw: dry beans, grains, pasta, eggs
+        if switch == "raw" and group not in _ALWAYS_COOKED:
+            method = "raw"
+        else:
+            method = _usual(group, "cooked") if switch in ("cooked", "raw") else switch
+        return {"method": method, "source": "meal", "group": group, "applies": True, "locked": False}
     m = _first_method(text)
     if m:
         return {"method": _usual(group, m), "source": "words", "group": group, "applies": True, "locked": False}
+    stored = (ctx.get("heat") or {}).get(ing.get("id"))
+    if stored in METHODS:
+        return {"method": stored, "source": "recipe", "group": group, "applies": True, "locked": False}
     s = method_from_steps(ing.get("name") or "", ctx.get("_sent") or _sentences(ctx.get("notes") or ""),
                           dry=group in _DRY_GROUPS or group == _EGG_GROUP)
     if s:
@@ -268,9 +288,11 @@ def state(line: dict, ing: dict, per100: dict, ctx: Optional[dict] = None) -> di
     if _RAW_MEALS.search(meal_text):
         return {"method": "raw", "source": "meal type", "group": group, "applies": True, "locked": False}
     for how, rx in _COOKED_MEALS:
-        if rx.search(meal_text):
+        if rx.search(meal_text) and not (group == _EGG_GROUP and how == "roasted"):
+            if how == "pasta":
+                how = "boiled" if group == "pasta" else "sauteed"
             return {"method": how, "source": "meal type", "group": group, "applies": True, "locked": False}
-    if group in _DRY_GROUPS or group == _EGG_GROUP:
+    if group in _ALWAYS_COOKED:
         return {"method": _usual(group, "cooked"), "source": "food", "group": group, "applies": True,
                 "locked": False}
     return {"method": "raw", "source": "food", "group": group, "applies": True, "locked": False}
@@ -299,6 +321,22 @@ def apply(ing: dict, per100: dict, line: Optional[dict], ctx: Optional[dict]) ->
         return per100, st
     st = {**st, "kept": changed}
     return {**per100, "vitamins": vit}, st
+
+
+def switchable(st: dict) -> bool:
+    """A line the meal's flame can turn off: not something only ever eaten cooked."""
+    return bool(st.get("applies")) and not st.get("locked") and st.get("group") not in _ALWAYS_COOKED
+
+
+def flame(states: list, switch: Optional[str] = None) -> Optional[bool]:
+    """Whether a meal's heat button is lit; None when no line in it can be cooked or not."""
+    live = [s for s in states if s and s.get("applies")]
+    if not live:
+        return None
+    if switch:
+        return switch != "raw"
+    can = [s for s in live if switchable(s)] or live
+    return any(s["method"] != "raw" for s in can)
 
 
 def label(st: dict) -> str:

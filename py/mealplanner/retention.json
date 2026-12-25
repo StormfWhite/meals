@@ -366,6 +366,128 @@
     }
    }
   },
+  "fruit": {
+   "boiled": {
+    "code": "0155",
+    "desc": "FRUITS,FRESH(NOT CITRUS),STEWED",
+    "r": {
+     "b12_mcg": 1.0,
+     "beta_carotene_mcg": 0.75,
+     "calcium_mg": 0.95,
+     "choline_mg": 1.0,
+     "copper_mg": 0.9,
+     "folate_mcg": 0.5,
+     "iron_mg": 1.0,
+     "magnesium_mg": 1.0,
+     "niacin_mg": 0.9,
+     "phosphorus_mg": 1.0,
+     "potassium_mg": 0.9,
+     "riboflavin_mg": 0.9,
+     "sodium_mg": 1.0,
+     "thiamin_mg": 0.8,
+     "vitamin_a_mcg": 0.75,
+     "vitamin_b6_mg": 0.9,
+     "vitamin_c_mg": 0.7,
+     "zinc_mg": 1.0
+    }
+   },
+   "roasted": {
+    "code": "0151",
+    "desc": "FRUITS,FRESH(NOT CITRUS),BAKED",
+    "r": {
+     "b12_mcg": 1.0,
+     "beta_carotene_mcg": 0.85,
+     "calcium_mg": 0.95,
+     "choline_mg": 1.0,
+     "copper_mg": 0.9,
+     "folate_mcg": 0.6,
+     "iron_mg": 1.0,
+     "magnesium_mg": 1.0,
+     "niacin_mg": 0.9,
+     "phosphorus_mg": 1.0,
+     "potassium_mg": 0.9,
+     "riboflavin_mg": 0.95,
+     "sodium_mg": 1.0,
+     "thiamin_mg": 0.8,
+     "vitamin_a_mcg": 0.85,
+     "vitamin_b6_mg": 0.95,
+     "vitamin_c_mg": 0.8,
+     "zinc_mg": 1.0
+    }
+   },
+   "sauteed": {
+    "code": "0153",
+    "desc": "FRUITS,FRESH(NOT CITRUS),SAUTEED",
+    "r": {
+     "b12_mcg": 1.0,
+     "beta_carotene_mcg": 0.75,
+     "calcium_mg": 0.95,
+     "choline_mg": 1.0,
+     "copper_mg": 0.9,
+     "folate_mcg": 0.5,
+     "iron_mg": 1.0,
+     "magnesium_mg": 1.0,
+     "niacin_mg": 0.9,
+     "phosphorus_mg": 1.0,
+     "potassium_mg": 0.9,
+     "riboflavin_mg": 0.9,
+     "sodium_mg": 1.0,
+     "thiamin_mg": 0.8,
+     "vitamin_a_mcg": 0.75,
+     "vitamin_b6_mg": 0.9,
+     "vitamin_c_mg": 0.7,
+     "zinc_mg": 1.0
+    }
+   },
+   "simmered": {
+    "code": "0155",
+    "desc": "FRUITS,FRESH(NOT CITRUS),STEWED",
+    "r": {
+     "b12_mcg": 1.0,
+     "beta_carotene_mcg": 0.75,
+     "calcium_mg": 0.95,
+     "choline_mg": 1.0,
+     "copper_mg": 0.9,
+     "folate_mcg": 0.5,
+     "iron_mg": 1.0,
+     "magnesium_mg": 1.0,
+     "niacin_mg": 0.9,
+     "phosphorus_mg": 1.0,
+     "potassium_mg": 0.9,
+     "riboflavin_mg": 0.9,
+     "sodium_mg": 1.0,
+     "thiamin_mg": 0.8,
+     "vitamin_a_mcg": 0.75,
+     "vitamin_b6_mg": 0.9,
+     "vitamin_c_mg": 0.7,
+     "zinc_mg": 1.0
+    }
+   },
+   "steamed": {
+    "code": "0155",
+    "desc": "FRUITS,FRESH(NOT CITRUS),STEWED",
+    "r": {
+     "b12_mcg": 1.0,
+     "beta_carotene_mcg": 0.75,
+     "calcium_mg": 0.95,
+     "choline_mg": 1.0,
+     "copper_mg": 0.9,
+     "folate_mcg": 0.5,
+     "iron_mg": 1.0,
+     "magnesium_mg": 1.0,
+     "niacin_mg": 0.9,
+     "phosphorus_mg": 1.0,
+     "potassium_mg": 0.9,
+     "riboflavin_mg": 0.9,
+     "sodium_mg": 1.0,
+     "thiamin_mg": 0.8,
+     "vitamin_a_mcg": 0.75,
+     "vitamin_b6_mg": 0.9,
+     "vitamin_c_mg": 0.7,
+     "zinc_mg": 1.0
+    }
+   }
+  },
   "grain": {
    "boiled": {
     "code": "0302",

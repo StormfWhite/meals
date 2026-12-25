@@ -71,7 +71,7 @@ SIZE_WORDS = ("medium", "large", "small", "whole", "extra large")
 
 # the same unit, written out -- a line says "teaspoon", USDA's table says "tsp"
 UNIT_ALIASES = {"teaspoon": "tsp", "teaspoons": "tsp", "tablespoon": "tbsp", "tablespoons": "tbsp",
-                "tbs": "tbsp", "tbl": "tbsp", "tb": "tbsp", "tbsps": "tbsp", "tsps": "tsp", "cups": "cup", "c": "cup",
+                "tbs": "tbsp", "tablspoo": "tbsp", "tablsp": "tbsp", "tablespooon": "tbsp", "teaspooon": "tsp", "tbl": "tbsp", "tb": "tbsp", "tbsps": "tbsp", "tsps": "tsp", "cups": "cup", "c": "cup",
                 "t": "tsp", "ounce": "oz", "ounces": "oz", "pound": "lb", "pounds": "lb", "lbs": "lb",
                 "gram": "g", "grams": "g", "gr": "g", "kilogram": "kg", "kilograms": "kg", "kgs": "kg",
                 "blocks": "block", "fluid ounce": "fl oz", "fluid ounces": "fl oz", "floz": "fl oz",
@@ -195,6 +195,7 @@ def count_grams(ingredient: dict, typical: bool = True) -> Optional[float]:
 def qty_to_grams(ingredient: dict, qty: float, unit: str) -> Optional[float]:
     unit = (unit or "").strip()
     unit = "tbsp" if unit == "T" else unit.lower()
+    unit = re.sub(r"(?<=[a-z])\d+$", "", unit)                  # a slipped key: "cups3"
     unit = UNIT_ALIASES.get(unit, unit)
     sized = re.fullmatch(r"(\d+(?:\.\d+)?)(oz|ml|g) can", unit)
     if sized:                                   # the line says how big its can is
@@ -204,6 +205,11 @@ def qty_to_grams(ingredient: dict, qty: float, unit: str) -> Optional[float]:
     if unit in WEIGHTS_G:
         return qty * WEIGHTS_G[unit]
     conversions = {UNIT_ALIASES.get(u, u): g for u, g in (ingredient.get("unit_conversions") or {}).items()}
+    from . import foods
+    # bound to a table food: its own weights fill what the ingredient's don't list
+    known = foods.of(ingredient) if foods.record(ingredient.get("fdc_id")) is not None else None
+    if known:
+        conversions = {**known["weights"], **conversions}
     grams_per_unit = conversions.get(unit)
     if grams_per_unit is None and unit.endswith("s"):
         # "3 cloves", "2 slices", "2 bunches": the table says it in the singular
@@ -250,6 +256,11 @@ def line_nutrients(ing: dict, item: dict, ctx: Optional[dict] = None) -> tuple[O
     (cooking.py: USDA retention factors), so every sum of lines goes through here and agrees."""
     grams = qty_to_grams(ing, item["qty"], item["unit"])
     per100 = nutrients_per_100g(ing)
+    if grams and str(item.get("unit") or "").rstrip("s").endswith("can"):
+        from . import foods
+        known = foods.of(ing)
+        if known and known["cls"] == "legume" and "cooked" in (known["per100"].get("description") or ""):
+            grams *= 0.6                  # a can is weighed with its liquid; what is eaten is the drained bean
     if per100 is None:
         return grams, None, None
     from . import cooking

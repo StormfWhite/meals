@@ -250,8 +250,9 @@ def accept(date_iso: str, recipe_id: Optional[str] = None, name: Optional[str] =
         r = next((x for x in recipes.list_recipes() if x["name"].strip().lower() == name.strip().lower()), None)
         if r is None:
             ing = gaps.ensure_ingredient(name)
-            r = recipes.add(ing["name"], 1, [{"ingredient_id": ing["id"], "qty": round(float(grams)), "unit": "g",
-                                              "note": ""}])
+            # `grams` is one person's portion: the line is enough for everyone eating
+            r = recipes.add(ing["name"], 1, [{"ingredient_id": ing["id"], "unit": "g", "note": "",
+                                              "qty": round(float(grams) * household.default_servings())}])
     week = board.week_of(date_iso)
     key = board.slot_key(date_iso, "dinner", board.next_slot_index(week, date_iso, "dinner"))
     return board.set_slot(week, key, r["id"], household.default_servings(), None)

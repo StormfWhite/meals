@@ -14,7 +14,7 @@ import datetime
 import re
 from typing import Optional
 
-from . import ingredients, label, nutrition
+from . import foods, ingredients, label, nutrition
 
 
 def _rx(words: str) -> re.Pattern:
@@ -57,12 +57,26 @@ VITD_MIN = 0.8      # mcg vitamin D in the meal before fat matters
 CAROTENE_MIN = 1000  # mcg beta-carotene in the meal before cooking / fat matter
 
 
+# what a food IS comes from the food table (foods.py); the words above are only for foods it doesn't
+# list. A word rule called soy sauce a legume, cauliflower rice a grain and coconut water a fat.
+# (classes, grams of one portion below which it is a seasoning and changes nothing)
+CLASSES = {
+    "legume": ({"legume", "soy", "fsoy"}, 15), "grain": ({"grain", "bread", "flour"}, 10),
+    "phytate": ({"legume", "soy", "grain", "bread", "flour", "nut", "seed"}, 7),
+    "soy": ({"soy"}, 30), "egg": ({"egg"}, 20), "allium": ({"allium"}, 0), "oxalate": ({"leafyox"}, 15),
+    "fat": ({"fat", "nut", "seed", "fatfruit", "egg"}, 0), "tea": ({"tea"}, 1), "pepper": ({"pepper"}, 0),
+    "tomato": ({"tomato"}, 15), "crucifer": ({"crucifer"}, 20), "turmeric": ({"turmeric"}, 0),
+}
+
+
 class _Item:
-    __slots__ = ("id", "name", "grams", "per100", "cat", "method", "group", "kept")
+    __slots__ = ("id", "name", "grams", "per100", "cat", "method", "group", "kept", "cls")
 
     def __init__(self, ing, grams, per100, st=None):
         self.id, self.name, self.grams, self.per100 = ing["id"], ing["name"], grams, per100
         self.cat = (per100.get("food_category") or "")
+        known = foods.of(ing)
+        self.cls = known["cls"] if known else None
         st = st or {}
         # raw / steamed / boiled / sauteed / roasted (cooking.py); a record already cooked keeps its own
         self.method, self.group, self.kept = st.get("method") or "raw", st.get("group"), st.get("kept") or {}
@@ -77,7 +91,8 @@ class _Meal:
         self.f = label.portion_factor(servings, n_people)
         self.items: list[_Item] = []
         for ln in lines or []:
-            ing = ingredients.get(ln.get("ingredient_id") or "")
+            # "_ing": a food being tried out that the catalog may not hold yet (effect_of_adding)
+            ing = ln.get("_ing") or ingredients.get(ln.get("ingredient_id") or "")
             if not ing:
                 continue
             # the same cooked numbers the line's own stat shows: vitamin C after the pan, not before
@@ -94,6 +109,14 @@ class _Meal:
 
     def named(self, rx: re.Pattern) -> list[_Item]:
         return [i for i in self.items if rx.search(i.name)]
+
+    def kind(self, what: str, rx: Optional[re.Pattern] = None) -> list[_Item]:
+        """The lines that ARE this (by class; by name only for foods the table doesn't list), in
+        enough quantity to matter. A line with no amount still counts."""
+        classes, least = CLASSES[what]
+        return [i for i in self.items
+                if (i.cls in classes if i.cls else bool(rx and rx.search(i.name)))
+                and (not i.grams or i.grams * self.f >= least)]
 
     def ids(self, items) -> list[str]:
         return [i.id for i in items]
@@ -113,7 +136,7 @@ class _Meal:
         known = [i.amount("fat_g", self.f) for i in self.items]
         if any(a is not None for a in known):
             return sum(a or 0 for a in known) >= FAT_ENOUGH
-        return bool(self.named(FAT_SRC))          # older USDA rows: judge by the words
+        return bool(self.kind("fat", FAT_SRC))    # older USDA rows: judge by what the foods are
 
 
 def _helpers(owned: list[dict], exclude: set, key: Optional[str] = None, rx: Optional[re.Pattern] = None,
@@ -186,12 +209,13 @@ def for_meal(lines: list[dict], servings: Optional[float] = None, n_people: int 
         out.append(_p("iron_ca", "blocked", f"Calcium {round(calcium)} mg competes with iron",
                       "Calcium and iron share an absorption route, and a meal with 300 mg or more of calcium "
                       "lowers iron uptake noticeably. Moving the dairy or calcium-set tofu to another meal, "
-                      "or the iron-rich food to one without it, keeps both.", m.ids(iron_items) + m.ids(ca_items)))
+                      "or the iron-rich food to one without it, keeps both. That is measured meal by meal; over weeks of "
+                      "mixed eating the effect is much smaller (Lonnerdal 2010), so don't give up calcium for it.", m.ids(iron_items) + m.ids(ca_items)))
 
     # 2b. the new ones that depend on what else is in the meal
     # eggs hold back the iron of the plants beside them: Cook & Monsen 1976 (egg lowered non-heme iron
     # absorption from a meal by roughly a quarter); Hallberg & Hulthen 2000 count it as an inhibitor
-    eggs = m.named(EGG)
+    eggs = m.kind("egg", EGG)
     plant_iron = sum((i.amount("iron_mg", m.f) or 0.0) for i in m.items if i not in eggs)
     if eggs and plant_iron >= 1.0:
         out.append(_p("egg_iron", "blocked" if vitc < C_ENOUGH else "met",
@@ -202,7 +226,7 @@ def for_meal(lines: list[dict], servings: Optional[float] = None, n_people: int 
                       "wins most of it back, or move the egg to a meal without the beans, lentils and greens.",
                       m.ids(eggs) + m.ids(iron_items)))
     # soy protein inhibits non-heme iron beyond its phytate (Hurrell 1992); fermenting (tempeh, miso) breaks it down
-    soy = [i for i in m.named(SOY) if not FERMENTED_SOY.search(i.name)]
+    soy = [i for i in m.kind("soy", SOY) if not FERMENTED_SOY.search(i.name)]
     if soy and (iron >= IRON_MIN):
         out.append(_p("soy_iron", "blocked" if vitc < C_ENOUGH else "met",
                       "Soy protein holds back its own iron" if vitc < C_ENOUGH
@@ -211,7 +235,7 @@ def for_meal(lines: list[dict], servings: Optional[float] = None, n_people: int 
                       "soy milk and edamame is taken up poorly. Vitamin C in the same meal raises it again; "
                       "tempeh, miso and natto are fermented and block less.", m.ids(soy)))
     # calcium eaten with oxalate binds it in the gut, so less oxalate is absorbed (Liebman & Chai 1997)
-    ox_items = m.named(OXALATE)
+    ox_items = m.kind("oxalate", OXALATE)
     ca_other = sum((i.amount("calcium_mg", m.f) or 0.0) for i in m.items if i not in ox_items)
     if ox_items and ca_other >= OXALATE_CA:
         out.append(_p("ca_oxalate", "met", "Calcium in the same meal binds the oxalate",
@@ -232,28 +256,28 @@ def for_meal(lines: list[dict], servings: Optional[float] = None, n_people: int 
                           "cheese in the same meal is enough.", m.ids(vd), _helpers(owned, here, rx=FAT_SRC)))
     # beta-carotene / vitamin A raised plant-iron absorption from cereal meals (Garcia-Casal 1998): a modest tip
     if iron >= IRON_MIN and m.total("beta_carotene_mcg") >= CAROTENE_MIN:
-        out.append(_p("carotene_iron", "tip", "Carrots, sweet potato or greens beside the iron help it too",
-                      "Beta-carotene and vitamin A raised iron absorption from rice, wheat and corn meals in a "
-                      "study of volunteers, on top of what vitamin C does. A smaller effect, but it comes free "
-                      "with the vegetables.", m.ids(m.top("beta_carotene_mcg")) + m.ids(iron_items)))
+        out.append(_p("carotene_iron", "tip", "Carrots or sweet potato beside the iron may help it",
+                      "Beta-carotene and vitamin A raised iron absorption from rice, wheat and corn meals in one "
+                      "group's studies (Garcia-Casal 1998); later trials found no effect (Walczyk 2003). Treat it "
+                      "as a possible bonus, not a fix.", m.ids(m.top("beta_carotene_mcg")) + m.ids(iron_items)))
 
     # 3. tea / coffee / cocoa against iron and zinc
-    inhib = m.named(INHIBITOR)
-    if inhib and (iron >= 0.8 or zinc >= 1.0 or m.named(PHYTATE)):
+    inhib = m.kind("tea", INHIBITOR)
+    if inhib and (iron >= 0.8 or zinc >= 1.0 or m.kind("phytate", PHYTATE)):
         out.append(_p("polyphenols", "blocked", "Tea, coffee or cocoa binds iron and zinc",
                       "Polyphenols and tannins bind iron and zinc in the gut; a cup of tea or coffee with a "
                       "meal can cut plant-iron absorption by well over a third. About an hour apart from "
                       "the meal avoids most of it.", m.ids(inhib) + m.ids(iron_items)))
     # ascorbic acid prevents the dose-dependent block of polyphenols and phytates (Siegenberg 1991;
     # Hallberg 1989): about 50 mg and up in the same meal
-    if (inhib or m.named(PHYTATE)) and iron >= IRON_MIN and vitc >= C_OFFSETS:
+    if (inhib or m.kind("phytate", PHYTATE)) and iron >= IRON_MIN and vitc >= C_OFFSETS:
         out.append(_p("c_rescue", "met", f"{round(vitc)} mg vitamin C offsets some of what blocks the iron",
                       "Vitamin C overcomes much of the block that tea, coffee, cocoa and the phytate in beans, "
                       "grains and nuts put on iron absorption, in proportion to how much C is in the meal "
-                      "(around 50 mg and up).", m.ids(m.named(INHIBITOR) + m.named(PHYTATE))))
+                      "(around 50 mg and up).", m.ids(inhib + m.kind("phytate", PHYTATE))))
 
     # 4. phytate in legumes, whole grains, nuts and seeds
-    phy = m.named(PHYTATE)
+    phy = m.kind("phytate", PHYTATE)
     if phy:
         done = [i for i in phy if PREPARED.search(i.name)]
         if len(done) == len(phy):
@@ -268,14 +292,14 @@ def for_meal(lines: list[dict], servings: Optional[float] = None, n_people: int 
                           m.ids([i for i in phy if i not in done])))
 
     # 5. onion family with iron / zinc foods
-    allium = m.named(ALLIUM)
+    allium = m.kind("allium", ALLIUM)
     if allium and (iron >= IRON_MIN or zinc >= 1.5):
         out.append(_p("allium", "met", "Garlic or onion alongside iron and zinc",
-                      "Garlic and onion appear to improve iron and zinc uptake from grains and legumes, a "
-                      "modest effect but a free one.", m.ids(allium) + m.ids(iron_items)))
+                      "Garlic and onion freed more iron and zinc from grains and legumes in lab digestion "
+                      "tests (Gautam 2010), not yet shown in people. A possible small bonus, and a free one.", m.ids(allium) + m.ids(iron_items)))
 
     # 6. oxalate
-    ox = m.named(OXALATE)
+    ox = ox_items
     if ox and all(i.method in ("boiled",) for i in ox):
         # boiling and draining took out part of the soluble oxalate (Chai & Liebman 2005, J Agric Food Chem)
         out.append(_p("oxalate", "met", "Boiled and drained: part of the oxalate is gone",
@@ -335,7 +359,7 @@ def for_meal(lines: list[dict], servings: Optional[float] = None, n_people: int 
                       "real protein.", m.ids(m.top("zinc_mg"))))
 
     # 10. legumes + grains
-    leg, gr = m.named(LEGUME), m.named(GRAIN)
+    leg, gr = m.kind("legume", LEGUME), m.kind("grain", GRAIN)
     if leg and gr:
         out.append(_p("complement", "met", "Legumes with grains complete each other",
                       "Legumes are short in methionine and rich in lysine; grains are the reverse. Together "
@@ -348,16 +372,17 @@ def for_meal(lines: list[dict], servings: Optional[float] = None, n_people: int 
                       "necessarily in one meal, covers all the essential amino acids.", m.ids(leg or gr)))
 
     # 11. turmeric + black pepper (+ fat)
-    tur = m.named(TURMERIC)
+    tur = m.kind("turmeric", TURMERIC)
     if tur:
-        if m.named(PEPPER) and m.has_fat():
+        peppered = m.kind("pepper", PEPPER)
+        if peppered and m.has_fat():
             out.append(_p("turmeric", "met", "Turmeric with black pepper and fat",
                           "Curcumin is poorly absorbed by itself. Piperine in black pepper slows its breakdown "
                           "in the liver (reported increases are as large as 20-fold in one study), and fat "
                           "carries it across the gut.", m.ids(tur)))
         else:
             need = []
-            if not m.named(PEPPER):
+            if not peppered:
                 need.append("black pepper")
             if not m.has_fat():
                 need.append("a little fat")
@@ -368,7 +393,7 @@ def for_meal(lines: list[dict], servings: Optional[float] = None, n_people: int 
                           m.ids(tur), _helpers(owned, here, rx=FAT_SRC, n=2) if not m.has_fat() else []))
 
     # 12. tomato + fat (lycopene), better cooked
-    tom = m.named(TOMATO)
+    tom = m.kind("tomato", TOMATO)
     if tom:
         if m.has_fat():
             raw_tom = m.all_raw(tom)
@@ -393,7 +418,7 @@ def for_meal(lines: list[dict], servings: Optional[float] = None, n_people: int 
                       "meets the pan keeps more of it.", m.ids(gar)))
 
     # 14. cruciferous sulforaphane
-    cru = m.named(CRUCIFER)
+    cru = m.kind("crucifer", CRUCIFER)
     if cru and m.all_raw(cru):
         out.append(_p("sulforaphane", "met", "Raw crucifer: myrosinase is intact",
                       "Heat inactivates myrosinase, the enzyme that makes sulforaphane from cabbage-family "
@@ -423,3 +448,21 @@ def for_meal(lines: list[dict], servings: Optional[float] = None, n_people: int 
     order = {"blocked": 0, "missing": 1, "met": 2, "tip": 3}
     out.sort(key=lambda p: order[p["kind"]])
     return out
+
+
+ORDER_BAD = ("blocked", "missing")
+
+
+def effect_of_adding(lines: list[dict], extra: dict, servings: Optional[float] = None, n_people: int = 1,
+                     ctx: Optional[dict] = None, before: Optional[list] = None) -> dict:
+    """What one more line does to a meal: {"fixes": [rules it solves], "blocks": [rules it trips],
+    "helps": [rules that become met]} -- any food against any meal, by the same rules."""
+    if before is None:
+        before = for_meal(lines, servings, n_people, owned=[], ctx=ctx)
+    after = for_meal(list(lines) + [extra], servings, n_people, owned=[], ctx=ctx)
+    was, now = {p["id"]: p for p in before}, {p["id"]: p for p in after}
+    bad = lambda p: bool(p) and p["kind"] in ORDER_BAD                      # noqa: E731
+    return {"fixes": [was[i] for i in was if bad(was[i]) and not bad(now.get(i))],
+            "blocks": [now[i] for i in now if bad(now[i]) and not bad(was.get(i))],
+            "helps": [now[i] for i in now if now[i]["kind"] == "met" and (was.get(i) or {}).get("kind") != "met"
+                      and i not in ("zinc_protein",)]}

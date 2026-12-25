@@ -423,6 +423,9 @@ App.plan = {
     const self = this;
     return {
       compact: this._isWeekMode(),
+      // every meal of that day that has something in it (and the one asked about), for the info panel
+      dayMeals: (date, key) => self._blocks.filter(b => b.date === date).map(b => b.forInfo())
+        .filter(m => m.key === key || m.lines.length),
       swapMenu: (key, date, meal, btn) => this._swapMenu(key, date, meal, btn),
       recipes: this._recipes,
       ingredients: this._ingredients,

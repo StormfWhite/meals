@@ -375,6 +375,10 @@ def get_nutrients(fdc_id: int) -> Optional[dict]:
     the nutrients in it are still right, but a caller asking for unit
     conversions would silently get none and every "1 cup" would stay
     unpriceable."""
+    from . import foods
+    packed = foods.record(fdc_id)          # the hand-checked table carries its own full record: no network
+    if packed is not None:
+        return packed
     conn = _connect()
     try:
         row = conn.execute("SELECT data FROM fdc_foods WHERE fdc_id = ?", (fdc_id,)).fetchone()
@@ -438,6 +442,11 @@ COOKED = re.compile(r"\b(from dried|cooked|boiled|canned|from canned|prepared)\b
 # a word that changes what the food is: "dried cranberries" are never "Cranberries, raw"
 STATE_WORDS = {"dried", "dry", "frozen", "canned", "cooked", "smoked", "roasted", "toasted", "fried",
                "pickled", "sweetened", "candied", "powdered", "ground", "uncooked"}
+_DISH_WORDS = {"julep", "bun", "soup", "roll", "sandwich", "casserole", "pie", "cake", "cookie", "candy", "drink",
+               "salad", "bar", "pudding", "dressing", "dumpling", "muffin", "pizza", "stew", "smoothie", "cocktail"}
+# "pistachio butter" is not "Butter": the last word names a FORM, the food is what comes before it
+_FORM_WORDS = {"butter", "milk", "oil", "flour", "juice", "broth", "paste", "sauce", "powder", "water", "cream",
+               "vinegar", "yogurt", "cheese", "sugar", "syrup", "seed", "amino"}
 SHELF_HEADS = {"spices", "nuts", "seeds", "cheese", "oil", "beverages", "cereals"}
 
 
@@ -446,6 +455,11 @@ def _match_score(query: str, result: dict) -> float:
     desc = (result.get("description") or "").lower()
     q = query.strip().lower()
     if not desc or not q:
+        return 0.0
+    # a dish or drink that only CONTAINS the word is a different food ("mint" -> "Mint julep",
+    # "cinnamon" -> "Cinnamon buns", "garam masala" -> a soup, 2026-12-25)
+    if {w.rstrip("s") for w in re.findall(r"[a-z]+", desc.split(",")[0])} & _DISH_WORDS - \
+            {w.rstrip("s") for w in re.findall(r"[a-z]+", q)}:
         return 0.0
 
     # USDA descriptions are "Head, raw" style: comma-separated qualifiers
@@ -475,7 +489,8 @@ def _match_score(query: str, result: dict) -> float:
         score = 0.8           # "cayenne" is "Spices, pepper, red or cayenne"
     elif q in desc:
         score = 0.5
-    elif len(q.split()) > 1 and stem(q.split()[-1]) in words(head) and words(head) <= words(q) \
+    elif len(q.split()) > 1 and stem(q.split()[-1]) not in _FORM_WORDS \
+            and stem(q.split()[-1]) in words(head) and words(head) <= words(q) \
             and not ((words(q) - words(head)) & STATE_WORDS) - words(desc):
         score = 0.55          # "green lentils": no green ones in USDA, but "Lentils, raw" is the food
     else:

@@ -292,13 +292,17 @@ svg.icon { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-w
 .mb-who.on { opacity: 1; color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent);
   background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .mb-cookall { display: inline-flex; align-items: center; padding: 1px 4px; border: 1px solid transparent; border-radius: 20px;
-  background: none; color: var(--text-dim); cursor: pointer; opacity: 0; }
+  background: none; color: var(--text-dim); cursor: pointer; opacity: .6; }
 .mb-cookall[hidden] { display: none; }
 .mb-cookall svg { width: 11px; height: 11px; }
-.mb:hover .mb-cookall, .mb:focus-within .mb-cookall { opacity: 0.6; }
+.mb:hover .mb-cookall, .mb:focus-within .mb-cookall { opacity: 0.85; }
 .mb-cookall.on { opacity: 1; color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent);
   background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .mb-total { margin-left: auto; font-size: 10px; color: var(--text-dim); white-space: nowrap; }
+.mb-info { display: inline-flex; flex: none; padding: 1px; border: 0; background: none; color: var(--text-dim); cursor: pointer; opacity: .6; }
+.mb-info[hidden] { display: none; }
+.mb-info svg { width: 12px; height: 12px; }
+.mb-info:hover { opacity: 1; color: var(--accent); }
 
 .mb-name-row { position: relative; display: flex; align-items: center; gap: 3px; }
 .mb-name {
@@ -666,7 +670,7 @@ input.gp-row-name:focus { background: var(--panel); border-color: var(--border);
   box-shadow: 0 6px 24px rgba(0,0,0,0.3);
 }
 #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
-#toast.has-undo { pointer-events: auto; display: flex; align-items: center; gap: 12px; }
+#toast.has-undo { z-index: 90; pointer-events: auto; display: flex; align-items: center; gap: 12px; }
 .toast-undo { background: none; border: 0; padding: 0 2px; font: inherit; font-weight: 700; color: var(--accent-2, #e0a458); cursor: pointer; }
 
 /* ── a slot that holds more than one meal (plan.js) ───────────────────── */
@@ -1341,3 +1345,26 @@ button.mb-tag { cursor: pointer; font: inherit; font-size: 10px; }
 .gp-stock-row.flash { outline: 2px solid var(--warn); outline-offset: -1px; border-radius: 6px; }
 .gp-scan-early { justify-content: space-between; opacity: .75; font-size: 12px; }
 .gp-scan-why { font-size: 10.5px; color: var(--warn); }
+
+/* the meal's info panel (nutpop.openMeal) */
+.np-sec { margin-top: 7px; border-top: 1px solid var(--border); padding-top: 4px; }
+.np-sec-h { font-size: 9.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-dim); margin-bottom: 2px; }
+.np-sec .np-pair-detail div { margin-bottom: 2px; }
+.np-lows { display: grid; grid-template-columns: 1fr 1fr; gap: 1px 12px; }
+.np-low { display: grid; grid-template-columns: 62px 1fr 28px; align-items: center; gap: 5px; font-size: 10.5px; }
+.np-low .num { text-align: right; color: var(--text-dim); }
+.np-add { display: flex; gap: 7px; align-items: flex-start; padding: 3px 0; font-size: 11px; line-height: 1.35; }
+.np-add b { font-weight: 600; }
+.np-add i { display: block; font-style: normal; font-size: 10px; }
+.np-add i.fix { color: var(--good); }
+.np-add i.bad { color: var(--warn); }
+.np-gain { color: var(--text-dim); font-size: 10.5px; }
+.np-plus { flex: none; width: 22px; height: 22px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: 50%; background: none; color: var(--accent); cursor: pointer; }
+.np-plus:disabled { opacity: .35; }
+.np-plus svg { width: 13px; height: 13px; }
+.np-kept { width: 100%; border-collapse: collapse; font-size: 10px; }
+.np-kept th { font-weight: 500; text-align: right; padding: 1px 2px; }
+.np-kept td { text-align: right; padding: 1px 2px; }
+.np-kept td:first-child { text-align: left; }
+.np-kept tr.on td { color: var(--accent); }

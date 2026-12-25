@@ -56,7 +56,8 @@ const MB_FLAME = '<path d="M12 22a7 7 0 0 0 7-7c0-4-3-6-4-10-2 2-3 4-3 6-1-1-2-2
 const MB_LEAF = '<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.5 19 2c1 2 2 4.2 2 8 0 5.5-4.8 10-10 10Z"/><path d="M2 21c0-3 1.9-5.3 5-6"/>';
 // a line's raw/cooked icon: "" (worked out) -> raw -> steamed -> boiled -> sauteed -> roasted -> back (cooking.py TAP_CYCLE)
 const MB_COOK_CYCLE = ["", "raw", "steamed", "boiled", "simmered", "sauteed", "roasted"];   // boiled = drained; simmered = in the soup you eat
-const MB_COOK_WHY = { tap: "you set it", meal: "the meal's cooked button", words: "its name or note says so",
+const MB_ALWAYS_COOKED = ["lentil", "bean", "chickpea", "pasta", "rice", "grain", "egg", "potato", "sweetpotato"];     // cooking.py switchable()
+const MB_COOK_WHY = { tap: "you set it", meal: "the meal's heat button", recipe: "worked out from the recipe", words: "its name or note says so",
   steps: "the recipe's steps say so", "meal type": "from the kind of dish it is", food: "the usual for this food" };
 const MB_WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 
@@ -79,6 +80,7 @@ App.mealBlock = {
           <button class="mb-who" hidden></button>
           <button class="mb-cookall" hidden></button>
           <span class="mb-total num"></span>
+          <button class="mb-info" hidden title="What this day is short of, and what to add here">${App.icon('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/>')}</button>
         </header>
         <div class="mb-name-row">
           <input class="mb-name" autocomplete="off" placeholder="${MB_LABELS[meal]}…" spellcheck="false">
@@ -863,27 +865,74 @@ App.mealBlock = {
       b.title = ck.locked ? `Already cooked (${ck.method}) — the USDA record is of the cooked food`
         : `${cooked ? "Cooked: " + ck.method : "Raw"} — ${MB_COOK_WHY[ck.source] || ck.source} · tap to change`;
     };
-    /* "All cooked" for the whole meal: every line without its own tap counts as cooked its usual way. */
+    /* The meal's heat button shows how it really is: a flame when it is cooked, a leaf when raw (worked out
+     * from the recipe and the dish -- cooking.py), and a tap flips it. Dry beans, grains, pasta and eggs stay
+     * cooked either way; a line's own icon still wins. */
     const cookAllBtn = el.querySelector(".mb-cookall");
-    const drawCookAll = () => {
-      cookAllBtn.hidden = !slot();
-      const on = !!cookAllOf();
-      cookAllBtn.classList.toggle("on", on);
-      cookAllBtn.innerHTML = App.icon(MB_FLAME);
-      cookAllBtn.title = on ? "Everything here is cooked — tap to work each line out again"
-        : "Count every line as cooked (a line's own icon still wins)";
+    let heatWant = null;                    // just tapped: shown at once, until its numbers are in
+    const heatState = () => {
+      if (heatWant !== null) return heatWant;
+      const all = ((lastPreview && lastPreview.rows) || []).map(r => r && r.cook).filter(c => c && c.applies);
+      if (!all.length) return null;
+      if (cookAllOf()) return cookAllOf() !== "raw";
+      const can = all.filter(c => !c.locked && !MB_ALWAYS_COOKED.includes(c.group));
+      return (can.length ? can : all).some(c => c.method !== "raw");
     };
-    cookAllBtn.addEventListener("click", async () => {
-      try {
-        host.onWeekChanged(await App.api(`/api/board/${host.weekFor(key)}/slots/${key}/cook`,
-          { method: "PUT", body: { cook_all: !cookAllOf() } }));
-        drawCookAll();
-        refreshStats();
-      } catch (err) { App.toast(err.message); }
+    const drawCookAll = () => {
+      const on = heatState();
+      cookAllBtn.hidden = !slot() || on === null;
+      cookAllBtn.classList.toggle("on", !!on);
+      cookAllBtn.innerHTML = App.icon(on ? MB_FLAME : MB_LEAF);
+      cookAllBtn.title = (on ? "Cooked — tap to count it raw" : "Raw — tap to count it cooked")
+        + (cookAllOf() ? " (you set this)" : " (worked out)");
+    };
+    let heatTaps = 0, heatQueue = Promise.resolve();
+    cookAllBtn.addEventListener("click", () => {
+      const lit = heatWant = !heatState(), mine = ++heatTaps;
+      drawCookAll();
+      heatQueue = heatQueue.then(async () => {      // every tap lands, in the order tapped
+        try {
+          await commit();                     // the server judges the lines as they are now
+          await rowsNow(() => App.api(`/api/board/${host.weekFor(key)}/slots/${key}/cook`,
+            { method: "PUT", body: { cook_all: lit } }));
+        } catch (err) { App.toast(err.message); }
+        if (mine === heatTaps) { heatWant = null; drawCookAll(); }
+      });
     });
+
+    /* The info panel (nutpop.openMeal): the day's gaps, one-tap add-ons, raw or cooked, pairings. */
+    const infoBtn = el.querySelector(".mb-info");
+    const rowsNow = async (act) => {
+      host.saving(1);                       // a quiet redraw must not paint the week as it was before this
+      try { host.onWeekChanged(await act()); draw(); await refreshStats(); }
+      finally { host.saving(-1); }
+    };
+    infoBtn.addEventListener("click", () => App.nutPop.openMeal(infoBtn, {
+      title: nameInput.value.trim() || MB_LABELS[meal],
+      live: () => el.isConnected,
+      load: async () => {
+        await commit();
+        return App.api("/api/nutrition/meal-info", { method: "POST", body: { key, meals: host.dayMeals(date, key) } });
+      },
+      add: async (item) => {
+        await commit();
+        const week = host.weekFor(key);
+        let res;
+        await rowsNow(async () => {
+          res = await App.api("/api/nutrition/meal-add", { method: "POST", body: { week, key, name: item.name, grams: item.grams } });
+          if (!host.ingredients.some(i => i.id === res.ingredient.id)) host.ingredients.push(res.ingredient);
+          return res.week;
+        });
+        App.undoToast(`Added ${item.name}`, () => rowsNow(() =>
+          App.api("/api/nutrition/meal-restore", { method: "POST", body: { week, key, before: res.before } })));
+      },
+    }));
+    const forInfo = () => ({ key, lines: knownRows(), servings: portions(), eaters: eaters(), ctx: ctx() });
 
     const applyPreview = (preview, estimated) => {
       lastPreview = preview;
+      drawCookAll();
+      infoBtn.hidden = !slot();
       const frac = eatenFrac();
       totals = preview ? (frac < 1 ? scaled(preview.total, frac) : preview.total) : null;          // the pot as eaten (what's put away isn't)
       let i = 0;
@@ -1122,6 +1171,7 @@ App.mealBlock = {
       ctx,
       applyPreview,
       refreshStats,
+      forInfo,
       redraw: draw,
       applySources,
       get totals() { return totals; },

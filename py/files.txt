@@ -13,10 +13,12 @@ mealplanner/catalog.py
 mealplanner/config.py
 mealplanner/cooking.py
 mealplanner/fdc.py
+mealplanner/foods.py
 mealplanner/forms.py
 mealplanner/gaps.py
 mealplanner/groceries.py
 mealplanner/heal.py
+mealplanner/heat.py
 mealplanner/household.py
 mealplanner/inbox_import.py
 mealplanner/ingredients.py
@@ -24,6 +26,7 @@ mealplanner/__init__.py
 mealplanner/label.py
 mealplanner/learning.py
 mealplanner/lessons.py
+mealplanner/mealinfo.py
 mealplanner/nutrition.py
 mealplanner/packs.py
 mealplanner/pairings.py

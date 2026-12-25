@@ -354,6 +354,15 @@ def put_ingredient(ingredient_id: str, body: IngredientUpdateBody):
     return {"ingredient": ing}
 
 
+@app.post("/api/ingredients/{ingredient_id}/repair")
+def repair_ingredient(ingredient_id: str):
+    """Put it on the food table's record (tools/fix_bindings.py, through the one writer)."""
+    if ingredients.get(ingredient_id) is None:
+        raise HTTPException(404, "no such ingredient")
+    did = ingredients.repair(ingredient_id)
+    return {"did": did, "ingredient": ingredients.get(ingredient_id)}
+
+
 @app.post("/api/ingredients/{ingredient_id}/forget")
 def forget_ingredient(ingredient_id: str):
     """× on a suggestion: deleted if nothing uses it, else just no longer offered."""
@@ -909,15 +918,25 @@ def put_slot_eaters(week: str, slot_key: str, body: SlotEatersBody):
 
 
 class SlotCookBody(BaseModel):
-    cook_all: bool = False
+    cook_all: bool = False              # the flame as it should now be: lit or not
 
 
 @app.put("/api/board/{week}/slots/{slot_key}/cook")
 def put_slot_cook(week: str, slot_key: str, body: SlotCookBody):
-    """The meal's own "all cooked" button: every line without its own tap counts as cooked its usual
-    way (cooking.py) -- or back to working each line out."""
+    """The meal's heat button: on = cooked, off = raw (a line's own tap still wins). Flipped back to
+    what would be worked out anyway, the meal is left to work itself out again (cooking.py)."""
+    from mealplanner import cooking
+    slot = (board.get_week(week).get("slots") or {}).get(slot_key)
+    if not slot:
+        raise HTTPException(404, "plan the meal first")
+    recipe = recipes.get(slot.get("recipe_id")) or {}
+    ctx = cooking.context({**recipe, "cook_all": None})
+    by = ingredients.by_id()
+    states = [cooking.state(line, by[line["ingredient_id"]], nutrition.nutrients_per_100g(by[line["ingredient_id"]]) or {}, ctx)
+              for line in slot.get("ingredient_overrides") or recipe.get("ingredients") or [] if line["ingredient_id"] in by]
     try:
-        return board.set_slot_extra(week, slot_key, cook_all="cooked" if body.cook_all else None)
+        return board.set_slot_extra(week, slot_key, cook_all=None if cooking.flame(states) == body.cook_all
+                                    else "cooked" if body.cook_all else "raw")
     except KeyError:
         raise HTTPException(404, "plan the meal first")
 
@@ -1167,6 +1186,77 @@ def nutrition_line(body: LineBody):
     except Exception:                     # a pairing hint must never hide the label
         got["pairings"] = []
     return got
+
+
+class MealInfoMeal(BaseModel):
+    key: str                             # "YYYY-MM-DD:dinner" (~1 for a second meal there)
+    lines: list[dict] = []
+    servings: Optional[float] = None
+    eaters: Optional[list[str]] = None
+    ctx: dict = {}
+
+
+class MealInfoBody(BaseModel):
+    meals: list[MealInfoMeal]            # the whole day
+    key: str                             # the meal that was tapped
+
+
+@app.post("/api/recipes/{recipe_id}/heat")
+def recipe_heat(recipe_id: str):
+    """Work out the heat for the lines the rules can't (heat.py); a no-op once they are all stored."""
+    from mealplanner import heat
+    if recipes.get(recipe_id) is None:
+        raise HTTPException(404, "no such recipe")
+    return {"set": heat.assign(recipe_id)}
+
+
+@app.post("/api/nutrition/meal-info")
+def nutrition_meal_info(body: MealInfoBody):
+    """The info panel on a meal: what the day lacks, what to add, how to cook it, pairings (mealinfo.py)."""
+    from mealplanner import mealinfo
+    meals = [m.model_dump() for m in body.meals]
+    at = next((i for i, m in enumerate(meals) if m["key"] == body.key), None)
+    if at is None:
+        raise HTTPException(404, "no such meal")
+    try:
+        here = {r["ingredient_id"] for r in stock.Ledger().on_hand(board.current_week_start())
+                if (r.get("fridge_g") or 0) + (r.get("freezer_g") or 0) > 0}
+    except Exception:
+        here = set()
+    return mealinfo.info(meals, at, on_hand=here)
+
+
+class MealAddBody(BaseModel):
+    week: str
+    key: str
+    name: str
+    grams: float                         # one person's portion
+
+
+@app.post("/api/nutrition/meal-add")
+def nutrition_meal_add(body: MealAddBody):
+    from mealplanner import mealinfo
+    if not 0 < body.grams <= 1500:
+        raise HTTPException(400, "an amount")
+    try:
+        return mealinfo.add_food(body.week, body.key, body.name, body.grams)
+    except KeyError:
+        raise HTTPException(404, "plan the meal first")
+
+
+class MealRestoreBody(BaseModel):
+    week: str
+    key: str
+    before: Optional[list] = None
+
+
+@app.post("/api/nutrition/meal-restore")
+def nutrition_meal_restore(body: MealRestoreBody):
+    from mealplanner import mealinfo
+    try:
+        return mealinfo.restore(body.week, body.key, body.before)
+    except KeyError:
+        raise HTTPException(404, "plan the meal first")
 
 
 class GapBuyBody(BaseModel):

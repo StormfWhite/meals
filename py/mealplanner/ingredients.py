@@ -458,6 +458,10 @@ def resolve_usda(ingredient_id: str, force: bool = False) -> Optional[dict]:
             return ing      # caramelized onions, cooked rice: the base re-weighed, no record of its own
     if (ing.get("fdc_id") or (ing.get("fdc_description") or "").startswith("Equal parts")) and not force:
         return ing
+    from . import foods
+    known = foods.match(ing["name"])
+    if known is not None:
+        return bind_food(ingredient_id, known)
     match = None
     for query in ([] if ing["name"].strip().lower() in _NO_USDA else _usda_queries(ing["name"])):
         match = fdc.best_match(query)
@@ -473,6 +477,59 @@ def resolve_usda(ingredient_id: str, force: bool = False) -> Optional[dict]:
             return found
         return _with_brand(ingredient_id) or _resolve_blend(ingredient_id, ing) or _resolve_loose(ingredient_id)
     return _bind_match(ingredient_id, ing, match, query)
+
+
+def bind_food(ingredient_id: str, food: dict, fresh_units: bool = False, drop_brand: bool = False) -> Optional[dict]:
+    """Take a table entry's record, portions and category onto the ingredient. `fresh_units` drops
+    the old weights (they came from the record being replaced), keeping only the ones a person or
+    the store set (a tofu block, the package it is bought in). `drop_brand` forgets a store label
+    that was a wrong guess ("jalapeño" had a hummus's label, 2026-12-25)."""
+    from . import foods
+    ing = get(ingredient_id)
+    rec = food["per100"]
+    old = dict(ing.get("unit_conversions") or {})
+    if fresh_units:
+        keep = ["block", "head", ing.get("pack")] + ([] if drop_brand or not ing.get("brand") else ["serving"])
+        old = {u: g for u, g in old.items() if u in keep}
+    fields = {"fdc_id": food["fdc_id"], "fdc_description": rec.get("description") or food["name"],
+              "unit_conversions": {**_kitchen_portions(rec), **food["weights"], **old}, "nutrient_fill": {}}
+    if drop_brand:
+        fields["brand"] = {}
+    category = foods.category(food)
+    if category != "other":
+        fields["category"] = category
+    updated = update(ingredient_id, **fields)
+    if not updated.get("shop_list_locked"):
+        updated = update(ingredient_id, shop_list=aisles.classify(updated["name"], updated["category"]),
+                         lock_shop_list=False)
+    if not updated.get("brand"):
+        updated = fill_count(ingredient_id) or updated
+    return updated
+
+
+def repair(ingredient_id: str) -> Optional[str]:
+    """Put a catalog ingredient on the food table's record when it sits on another one (or on a
+    wrong store label). Says what was done ("rebound" / "weights"), None when nothing was. Names,
+    recipes and typed amounts are never touched."""
+    from . import foods, forms
+    ing = get(ingredient_id)
+    if ing is None or ing.get("made") or ing.get("manual_nutrients"):
+        return None
+    food = foods.match(ing["name"])
+    if food is None or (ing.get("from") and not forms.OWN_NUTRITION.search(ing["name"])):
+        return None
+    brand = ing.get("brand")
+    drop = bool(brand) and (brand.get("source") != "kroger"
+                            or (not brand.get("brand") and food["cls"] not in ("bread", "condiment")))
+    if ing.get("fdc_id") != food["fdc_id"] or drop:
+        bind_food(ingredient_id, food, fresh_units=True, drop_brand=drop)
+        return "rebound"
+    units = ing.get("unit_conversions") or {}
+    add_units = {u: g for u, g in food["weights"].items() if u not in units}
+    if add_units:
+        update(ingredient_id, unit_conversions={**units, **add_units})
+        return "weights"
+    return None
 
 
 def _bind_match(ingredient_id: str, ing: dict, match: dict, query: str) -> Optional[dict]:
